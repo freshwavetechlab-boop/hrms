@@ -1,6 +1,10 @@
 export type VideoSource = 'camera' | 'screen'
 export type CaptureState = 'off' | 'starting' | 'active'
 
+export class EntireScreenRequired extends Error {
+  constructor() { super('Choose Entire Screen in desktop Chrome or Edge. A tab, window or unverified share cannot be used for this interview.') }
+}
+
 const headerBytes = 8
 const voiceFrameBytes = 640
 const maxVideoBytes = 60000
@@ -103,7 +107,7 @@ export class RelayVideo {
     return this.captures.get('screen')?.stream.getVideoTracks()[0]?.getSettings().displaySurface
   }
 
-  async start(source: VideoSource, cameraId?: string, preferMonitor = false) {
+  async start(source: VideoSource, cameraId?: string, requireMonitor = false) {
     if (!this.options.canSend() || this.captures.has(source) || this.requests.has(source)) return
     const request = new AbortController()
     this.requests.set(source, request)
@@ -120,11 +124,14 @@ export class RelayVideo {
           ...(cameraId ? { deviceId: { exact: cameraId } } : {}),
         } })
         : await navigator.mediaDevices.getDisplayMedia({ audio: false, video: {
-          frameRate: { ideal: profile.fps }, ...(preferMonitor ? { displaySurface: 'monitor' } : {}),
+          frameRate: { ideal: profile.fps }, ...(requireMonitor ? { displaySurface: 'monitor' } : {}),
         } })
       if (!stillWanted()) return
       const track = stream.getVideoTracks()[0]
       if (!track || track.readyState === 'ended') throw new Error('No live video track')
+      // Picker hints alone do not restrict the source. Verify before publishing even one frame.
+      const allowed = () => source !== 'screen' || !requireMonitor || track.getSettings?.().displaySurface === 'monitor'
+      if (!allowed()) throw new EntireScreenRequired()
       track.onended = () => {
         if (this.requests.get(source) === request || this.captures.get(source)?.stream === stream) this.stop(source)
       }
@@ -181,6 +188,7 @@ export class RelayVideo {
       if (!this.options.send(JSON.stringify({ type: 'video-state', source, active: true }))) return
       const timer = window.setInterval(() => {
         if (!this.options.canSend() || videoEncoder.state !== 'configured' || videoEncoder.encodeQueueSize > 1) return
+        if (!allowed()) { this.stop(source); return }
         const now = performance.now()
         const keyFrame = now - lastKey >= 1000
         try {

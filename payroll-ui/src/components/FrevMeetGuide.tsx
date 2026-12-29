@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import type { InterviewSessionClient } from '../services/internalInterviewService'
 import type { InternalInterviewEvent, InternalInterviewView } from '../types/internalInterviews'
 import type { CaptureState, VideoSource } from '../shared/RelayVideo'
-import { guidedActivity, timeLeft } from '../services/frevMeetGuide'
+import { guidedActivity, timeLeft, watchInterviewSwitches } from '../services/frevMeetGuide'
 import { WorkspaceIcon } from '../theme/WorkspaceTheme'
 import MeetingPrompt from './MeetingPrompt'
 import TapIcon from './TapIcon'
@@ -22,7 +22,7 @@ type Props = GuidedInterview & {
   capture: Record<VideoSource, CaptureState>
   connected: boolean
   blocked: boolean
-  prepare: () => Promise<void>
+  prepare: () => Promise<string>
   onEvent: (kind: string) => void
 }
 
@@ -36,22 +36,23 @@ export default function FrevMeetGuide(props: Props) {
   const [seen, setSeen] = useState(0)
   const [pending, setPending] = useState(false)
   const [error, setError] = useState('')
-  const [restore, setRestore] = useState(false)
+  const [deferred, setDeferred] = useState(false)
   const lock = useRef(false)
   const activity = useMemo(() => guidedActivity(props.events), [props.events])
-  const { warnings, screen, camera, focus, lastChange } = activity
+  const { warnings, warningText, screen, camera, focus, lastChange } = activity
   const end = view.joinUntilUtc
   const remaining = end ? timeLeft(end, now) : undefined
   const requested = view.control === 'Requested'
   const active = view.control === 'AI'
   const ready = capture.camera === 'active' && capture.screen === 'active'
+  if (deferred && (ready || !active)) setDeferred(false)
   const choosing = capture.camera === 'starting' || capture.screen === 'starting'
   const disabled = pending || props.busy || !connected
-  const reporting = candidate && active && connected && !choosing
+  const reporting = candidate && active && connected && !choosing && !blocked && !pending
   const showTime = host && !!end && !!remaining && remaining.seconds > 0 &&
     (extend || (remaining.seconds <= 120 && dismissedEnd !== end))
   const warning = candidate && warnings > seen && !blocked && !requested
-  const prompt = candidate && connected && !blocked && !warning && (requested || (active && restore && !ready))
+  const prompt = candidate && connected && !blocked && !warning && (requested || (active && !deferred && !ready))
   const resize = !!lastChange && now - Date.parse(lastChange.replace(/Z?$/, 'Z')) < 15000
   useEffect(() => {
     const timer = window.setInterval(() => setNow(Date.now()), 1000)
@@ -59,12 +60,8 @@ export default function FrevMeetGuide(props: Props) {
   }, [])
   useEffect(() => {
     if (!reporting) return
-    let hidden = document.hidden
+    const stopWatching = watchInterviewSwitches(onEvent)
     let width = window.innerWidth, resizeTimer = 0
-    const change = () => {
-      if (!hidden && document.hidden) onEvent('question-hidden')
-      hidden = document.hidden
-    }
     // Docked sidebars can change the viewport. This is only a review hint and never
     // identifies an app, stores dimensions or advances the warning counter.
     const resized = () => {
@@ -75,10 +72,9 @@ export default function FrevMeetGuide(props: Props) {
         onEvent('window-resized')
       }, 450)
     }
-    document.addEventListener('visibilitychange', change)
     window.addEventListener('resize', resized)
     return () => {
-      document.removeEventListener('visibilitychange', change)
+      stopWatching()
       window.removeEventListener('resize', resized)
       window.clearTimeout(resizeTimer)
     }
@@ -96,12 +92,11 @@ export default function FrevMeetGuide(props: Props) {
   }
   const decline = () => {
     if (requested) void perform(() => client.questionAccess(view.revision, false, false, false))
-    else { setRestore(false); setError('') }
+    else { setDeferred(true); setError('') }
   }
   const open = () => void perform(async () => {
-    await props.prepare()
-    setRestore(false)
-    return requested ? client.questionAccess(view.revision, true, true, true) : undefined
+    const displaySurface = await props.prepare()
+    return requested ? client.questionAccess(view.revision, true, true, true, displaySurface) : undefined
   })
   const maxMinutes = view.maxExtensionMinutes ?? 120
   const valid = /^\d+$/.test(minutes) && Number(minutes) > 0 && Number(minutes) <= maxMinutes
@@ -126,8 +121,8 @@ export default function FrevMeetGuide(props: Props) {
       <b className={screen !== 'Full screen' ? 'fg-flag' : ''}>{screen || 'Share unconfirmed'}</b>
       {(focus || resize) && <b className="fg-flag">{focus || 'Window resized'}</b>}
     </div>}
-    {candidate && active && !ready && !prompt && <button className="fg-launch" onClick={() => setRestore(true)}>Restore camera & share</button>}
-    {active && (host || candidate) && <b role="status" className={warnings ? 'fg-flag' : ''}>Tab warnings {warnings}/3</b>}
+    {candidate && active && !ready && !prompt && <button className="fg-launch" onClick={() => setDeferred(false)}>Resume questions · Restore camera & screen</button>}
+    {active && (host || candidate) && <b role="status" className={warnings ? 'fg-flag' : ''}>Tab / window warnings {warnings}/3</b>}
     {remaining && (host
       ? <button className={'fg-clock' + (remaining.seconds <= 120 ? ' due' : '')} onClick={() => setExtend(true)}
           title="Extend interview time" disabled={disabled || remaining.seconds <= 0}>{remaining.text} left · Extend</button>
@@ -155,12 +150,12 @@ export default function FrevMeetGuide(props: Props) {
     </MeetingPrompt>}
     {prompt && <MeetingPrompt className="fg-invite" icon="pilot" title={requested ? 'Join the AI interview' : 'Restore camera and screen'} busy={pending} close={decline}>
       <div className="fg-role">{view.positionTitle} · {view.roundCode}</div>
-      <p>{requested ? 'Your host invited you to answer FrevoPilot questions here.' : 'The panel can see when camera or sharing stops.'} Everyone in the room can see your shared screen. Close private content first.</p>
+      <p>{requested ? 'Your host invited you to answer FrevoPilot questions here.' : 'Restore your camera and screen to continue answering. The interview timer is still running.'} Choose <b>Entire Screen</b>. A tab or window won’t work. Everyone in the room will see your screen. Close private content first.</p>
       <div className="fg-checks">
-        <strong data-on={capture.screen === 'active'}>{capture.screen === 'active' ? '✓ Sharing screen' : 'Share entire screen'}</strong>
+        <strong data-on={capture.screen === 'active'}>{capture.screen === 'active' ? '✓ Sharing entire screen' : 'Share entire screen'}</strong>
         <strong data-on={capture.camera === 'active'}>{capture.camera === 'active' ? '✓ Camera on' : 'Enable camera'}</strong>
       </div>
-      <p className="fg-policy">Keep the interview tab visible. Switching tabs or minimizing the window gives a warning. <b>The fourth switch ends the meeting for everyone.</b> The panel can review focus, window size changes and sharing status.</p>
+      <p className="fg-policy">Keep this tab visible and the interview window in focus. Switching tabs, leaving the window or minimizing it gives a warning. <b>The fourth switch ends the meeting for everyone.</b> The panel can review focus, window size changes and sharing status.</p>
       {alert}
       <footer>
         <button className="fm-action" disabled={disabled} onClick={decline}>{requested ? 'Keep talking' : 'Later'}</button>
@@ -169,10 +164,10 @@ export default function FrevMeetGuide(props: Props) {
         </button>
       </footer>
     </MeetingPrompt>}
-    {warning && <MeetingPrompt icon="shield" title="You switched the tab" close={() => setSeen(warnings)}>
+    {warning && <MeetingPrompt icon="shield" title={warningText.startsWith('Window') ? 'Interview window lost focus' : 'Interview tab hidden'} close={() => setSeen(warnings)}>
       <div className="fg-count">Warning {warnings} of 3</div>
       <p>{warnings === 3 ? 'This is your last warning. The next switch will end the interview for everyone.' :
-        'Keep this tab visible, including while answering. The fourth switch ends the interview for everyone.'}</p>
+        'Stay in this tab and keep the interview window in focus. The fourth switch ends the interview for everyone.'}</p>
       <footer><button className="fm-primary" onClick={() => setSeen(warnings)}>Return to interview</button></footer>
     </MeetingPrompt>}
     {!prompt && !showTime && error && <button className="fg-error" onClick={() => setError('')}>{error} ×</button>}

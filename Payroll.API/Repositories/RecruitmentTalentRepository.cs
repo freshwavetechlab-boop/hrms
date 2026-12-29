@@ -159,6 +159,9 @@ WHERE (panel.PanelUserId=@UserId OR interviewRow.DecisionApproverUserId=@UserId)
             ? new List<RecruitmentOffer>() : (await OfferRowsAsync(db, user, null, applicationIds)).ToList();
         if (RecruitmentPermissions.Has(user, "recruitment.offer.issue"))
             await ApplyNativeOfferMailStatesAsync(db, offers);
+        RecruitmentInterview[] interviews = applicationIds.Length == 0 ? [] :
+            (await InterviewRowsAsync(db, user, null, applicationIds, IsPanelScoped(user) ? user.Id : null)).ToArray();
+        await LoadInterviewProgressAsync(db, interviews, CancellationToken.None);
         return new RecruitmentCandidateDetail
         {
             Candidate = candidate,
@@ -169,7 +172,7 @@ WHERE (panel.PanelUserId=@UserId OR interviewRow.DecisionApproverUserId=@UserId)
             Education = await db.QueryAsync<RecruitmentCandidateEducation>("SELECT * FROM recruitment_candidate_education WHERE CandidateId=@Id ORDER BY DisplayOrder,CompletionYear DESC", new { Id = id }),
             Certifications = await db.QueryAsync<RecruitmentCandidateCertification>("SELECT * FROM recruitment_candidate_certifications WHERE CandidateId=@Id ORDER BY IssueDate DESC", new { Id = id }),
             Scores = scores,
-            Interviews = applicationIds.Length == 0 ? [] : await InterviewRowsAsync(db, user, null, applicationIds, IsPanelScoped(user) ? user.Id : null),
+            Interviews = interviews,
             Offers = offers,
             Checklist = IsPanelScoped(user) || applicationIds.Length == 0 ? [] : await db.QueryAsync<RecruitmentCandidateChecklistItem>("SELECT * FROM recruitment_candidate_checklist_items WHERE ApplicationId IN @Ids ORDER BY ApplicationId,Mandatory DESC,DisplayOrder,ChecklistName", new { Ids = applicationIds }),
             Activity = await ActivityForCandidateAsync(db, id, user)
@@ -1884,11 +1887,15 @@ WHERE ur.UserId=u.Id AND permission.Code IN ('recruitment.interview.panel','recr
         if (pipeline is { HasPipelineInstance: true, RoundConfigurationId: null } && (string.IsNullOrWhiteSpace(request.RoundCode) || string.IsNullOrWhiteSpace(request.InterviewType)))
             return (null, "Enter the round name and interview type for this candidate.");
         var isPipelineManaged = pipeline is { HasPipelineInstance: true };
+        var history = request.Id <= 0 && request.ApplicationId > 0 && !request.IsStandalone
+            ? await QuickHistoryAsync(db, request.ApplicationId) : [];
+        var roundBlock = RoundBlock(history.MaxBy(item => item.Id));
+        if (roundBlock.Length > 0) return (null, roundBlock);
         if (quickSchedule && request.Id <= 0)
         {
             var check = new RecruitmentInterviewSchedulingContext();
-            FillQuickSchedule(check, await QuickHistoryAsync(db, request.ApplicationId));
-            if (check.ActiveInterviewId.HasValue) return (null, check.SchedulingMessage);
+            FillQuickSchedule(check, history);
+            if (check.SchedulingMessage.Length > 0) return (null, check.SchedulingMessage);
             if (plannedRounds is null) request.RoundCode = check.RoundCode;
             try
             {
@@ -2498,6 +2505,12 @@ WHERE Id=@Id AND Status=@ExpectedStatus AND WorkflowInstanceId <=> @WorkflowInst
         var application = await ApplicationByIdAsync(db, request.ApplicationId, user);
         if (application is null) return (null, "Application was not found.");
         if (application.CurrentStage is "Rejected" or "Withdrawn" or "Joined") return (null, $"An offer cannot be saved for an application in {application.CurrentStage} stage.");
+        if (request.Id <= 0 && !await db.ExecuteScalarAsync<bool>(@"SELECT " +
+            RecruitmentInterviewRounds.OfferAllowed("COALESCE(f.StageType,IF(a.CurrentStage IN ('Interview','Interview Scheduled','Interview Completed'),'Interview',''))", "si.Id") + @"
+FROM recruitment_candidate_applications a
+LEFT JOIN recruitment_application_stage_instances si ON si.Id=a.CurrentPipelineStageInstanceId
+LEFT JOIN recruitment_pipeline_stages f ON f.Id=si.PipelineStageId WHERE a.Id=@Id", new { Id = application.Id }))
+            return (null, "Complete the required rounds and record a passing interview result for this application before creating an offer.");
         QuickOfferSalary? salarySetup;
         try { salarySetup = await PrepareQuickOfferSalaryAsync(db, application.ClientId, request); }
         catch (InvalidOperationException error) { return (null, error.Message); }
@@ -4060,6 +4073,11 @@ ORDER BY a.UpdatedAt DESC", new { ClientId = user.ClientId ?? clientId, Selected
         var idFilter = interviewIds is { Length: > 0 } ? " AND i.Id IN @InterviewIds" : "";
         var rows = (await db.QueryAsync<RecruitmentInterview>(new CommandDefinition(@"SELECT i.*,COALESCE(a.ClientId,i.DirectClientId) ClientId,p.JobLocation,COALESCE(c.Id,0) CandidateId,COALESCE(c.Email,i.DirectEmail) CandidateEmail,COALESCE(NULLIF(TRIM(CONCAT(COALESCE(c.FirstName,''),' ',COALESCE(c.LastName,''))),''),NULLIF(i.DirectName,''),i.DirectEmail) CandidateName,COALESCE(p.PositionTitle,'Unlinked interview') PositionTitle,
 COALESCE(ps.StageName,'') PipelineStageName,(i.PipelineStageInstanceId IS NOT NULL) IsPipelineManaged,
+(i.ApplicationId>0 AND i.IsStandalone=FALSE AND i.Status NOT IN ('Cancelled','No Show')
+ AND a.CurrentStage NOT IN ('Rejected','Withdrawn','Joined','Not selected') AND a.CurrentStage NOT LIKE 'Offer%'
+ AND NOT EXISTS(SELECT 1 FROM recruitment_interviews newer WHERE newer.ApplicationId=i.ApplicationId
+   AND newer.Id>i.Id AND newer.Mode<>'TestMeeting' AND newer.IsStandalone=FALSE AND newer.Status NOT IN ('Cancelled','No Show'))
+ AND (i.PipelineStageInstanceId IS NULL OR i.PipelineStageInstanceId=a.CurrentPipelineStageInstanceId)) CanPlanAnotherRound,
 COALESCE((SELECT COALESCE(approver.DisplayName,approver.Email) FROM authusers approver WHERE approver.Id=i.DecisionApproverUserId),'') DecisionApproverName,
 COALESCE(rc.DefaultDurationMinutes,0) DefaultDurationMinutes,COALESCE(rc.MinimumPanelCount,0) MinimumPanelCount,
 COALESCE(rc.MinimumPassingScore,0) MinimumPassingScore,COALESCE(rc.FeedbackRequired,TRUE) FeedbackRequired,
@@ -4099,6 +4117,8 @@ FROM recruitment_interview_panel_members pm LEFT JOIN authusers u ON u.Id=pm.Pan
             row.PanelUserIds = panels[row.Id].ToList();
             row.PanelFeedbackStatus = panelStatus[row.Id].ToList();
             row.SubmittedPanelUserIds = submitted[row.Id].ToList();
+            row.HasPanelFeedback = row.SubmittedPanelUserIds.Count > 0;
+            row.CanPlanAnotherRound &= (row.RoomClosed || row.Status == "Completed") && RoundBlock(row).Length == 0;
             row.IsCurrentUserAssignedPanel = row.PanelUserIds.Contains(user.Id);
             row.IsCurrentUserFeedbackPending = row.IsCurrentUserAssignedPanel
                 && row.Status is ("Scheduled" or "Rescheduled")

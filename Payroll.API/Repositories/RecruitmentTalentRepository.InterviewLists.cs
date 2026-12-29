@@ -15,10 +15,13 @@ public sealed partial class RecruitmentTalentRepository
     private const string InterviewCandidateJoin = " LEFT JOIN recruitment_candidates c ON c.Id=a.CandidateId";
     private const string InterviewCandidateName = "COALESCE(NULLIF(TRIM(CONCAT(COALESCE(c.FirstName,''),' ',COALESCE(c.LastName,''))),''),NULLIF(i.DirectName,''),i.DirectEmail)";
 
+    // A direct meeting has no application journey. Give each of these its own card.
+    private const string InterviewCardKey = "CASE WHEN i.ApplicationId>0 AND i.IsStandalone=FALSE THEN i.ApplicationId ELSE -CAST(i.Id AS SIGNED) END";
+
     public async Task<RecruitmentInterviewsPage> GetInterviewsPageAsync(AuthUser user, int clientId, int? page, int? pageSize,
-        string? search, string? status, CancellationToken cancellationToken)
+        string? search, string? status, CancellationToken cancellationToken, bool groupByApplication = false)
     {
-        var result = new RecruitmentInterviewsPage { PageSize = Math.Clamp(pageSize ?? 25, 1, 100) };
+        var result = new RecruitmentInterviewsPage { PageSize = Math.Clamp(pageSize ?? 25, 1, 100), GroupedByApplication = groupByApplication };
         if (!CanReadInterviewClient(user, clientId)) return result;
 
         await using var db = Db();
@@ -49,7 +52,9 @@ public sealed partial class RecruitmentTalentRepository
                                 WHERE pm.InterviewId=i.Id AND LOCATE(LOWER(@Search),LOWER(COALESCE(NULLIF(u.DisplayName,''),u.Email,'Panel member')))>0))
                 """;
         }
-        result.Total = string.IsNullOrEmpty(term)
+        result.Total = groupByApplication
+            ? await db.ExecuteScalarAsync<long>(new CommandDefinition($"SELECT COUNT(DISTINCT {InterviewCardKey})" + source + filters, parameters, cancellationToken: cancellationToken))
+            : string.IsNullOrEmpty(term)
             ? statuses.Where(row => string.IsNullOrEmpty(selectedStatus) || row.Status.Equals(selectedStatus, StringComparison.OrdinalIgnoreCase)).Sum(row => row.Total)
             : await db.ExecuteScalarAsync<long>(new CommandDefinition("SELECT COUNT(*)" + source + filters, parameters, cancellationToken: cancellationToken));
         if (result.Total == 0) return result;
@@ -57,13 +62,48 @@ public sealed partial class RecruitmentTalentRepository
         result.Page = (int)Math.Clamp((long)(page ?? 1), 1, lastPage);
         parameters.Add("InterviewLimit", result.PageSize);
         parameters.Add("InterviewOffset", (long)(result.Page - 1) * result.PageSize);
-        var ids = (await db.QueryAsync<long>(new CommandDefinition(
-            "SELECT i.Id" + source + filters + " ORDER BY i.ScheduledStart DESC,i.Id DESC LIMIT @InterviewLimit OFFSET @InterviewOffset",
-            parameters, cancellationToken: cancellationToken))).ToArray();
+        // Search can match an older round. Page the matching cards first, then fetch
+        // all rounds visible to this actor for those cards, with the same scope.
+        var idSql = groupByApplication ? $"""
+            SELECT i.Id {InterviewScopeJoin}
+            JOIN (SELECT {InterviewCardKey} AS CardKey {source}{filters}
+                  GROUP BY CardKey ORDER BY MAX(i.ScheduledStart) DESC, MAX(i.Id) DESC
+                  LIMIT @InterviewLimit OFFSET @InterviewOffset) cards ON cards.CardKey={InterviewCardKey}
+            {scope}
+            """ : "SELECT i.Id" + source + filters + " ORDER BY i.ScheduledStart DESC,i.Id DESC LIMIT @InterviewLimit OFFSET @InterviewOffset";
+        var ids = (await db.QueryAsync<long>(new CommandDefinition(idSql, parameters, cancellationToken: cancellationToken))).ToArray();
         if (ids.Length == 0) return result;
         result.Rows = (await InterviewRowsAsync(db, user, null, null, IsPanelScoped(user) ? user.Id : null, clientId,
             interviewIds: ids, cancellationToken: cancellationToken)).OrderByDescending(row => row.ScheduledStart).ThenByDescending(row => row.Id).ToArray();
+        if (groupByApplication) await LoadInterviewProgressAsync(db, result.Rows, cancellationToken);
         return result;
+    }
+
+    private static async Task LoadInterviewProgressAsync(MySqlConnection db, IReadOnlyList<RecruitmentInterview> rows, CancellationToken cancellationToken)
+    {
+        var ids = rows.Where(r => r.ApplicationId > 0 && !r.IsStandalone).Select(r => r.ApplicationId).Distinct().ToArray();
+        if (ids.Length == 0) return;
+        var progress = (await db.QueryAsync<(long Id, bool Offered, int Planned)>(new CommandDefinition($"""
+            SELECT a.Id, COALESCE(currentStage.StageType IN ('Offer','Joining','Hired','Joined') OR currentStage.StageCode='HIRED',
+                       a.CurrentStage LIKE 'Offer%' OR a.CurrentStage IN ('Joining','Joined','Hired'), FALSE),
+                   COALESCE((SELECT SUM(JSON_LENGTH(JSON_EXTRACT(plan.SettingsJson,'$.Rounds')))
+                     FROM recruitment_pipeline_stages stage
+                     JOIN modulesettings plan ON plan.client_id=a.ClientId AND plan.IsEnabled=TRUE
+                       AND plan.ModuleCode={RecruitmentInterviewRounds.SettingsKeySql("a", "stage")}
+                     WHERE stage.PipelineVersionId=flow.PipelineVersionId AND stage.IsActive=TRUE AND stage.StageType='Interview'
+                       AND JSON_TYPE(JSON_EXTRACT(plan.SettingsJson,'$.Rounds'))='ARRAY'),0)
+            FROM recruitment_candidate_applications a
+            LEFT JOIN recruitment_application_pipeline_instances flow ON flow.ApplicationId=a.Id
+            LEFT JOIN recruitment_application_stage_instances visit ON visit.Id=flow.CurrentStageInstanceId
+            LEFT JOIN recruitment_pipeline_stages currentStage ON currentStage.Id=visit.PipelineStageId
+            WHERE a.Id IN @Ids
+            """, new { Ids = ids }, cancellationToken: cancellationToken))).ToDictionary(item => item.Id);
+        foreach (var row in rows)
+        {
+            if (row.IsStandalone || !progress.TryGetValue(row.ApplicationId, out var item)) continue;
+            row.PlannedRoundCount = item.Planned;
+            row.ReachedOffer = item.Offered;
+        }
     }
 
     public async Task<RecruitmentInterviewSummary> GetInterviewSummaryAsync(AuthUser user, int clientId, CancellationToken cancellationToken)

@@ -3,7 +3,7 @@ import type { InterviewRoomProps } from './InterviewMediaRoom'
 import type { FrevMeetGrant } from '../types/internalInterviews'
 import { FrevMeetMedia, readPeers, type Peer } from '../services/frevMeetMedia'
 import { initials, reactions } from '../services/interviewCall'
-import type { CaptureState, VideoSource } from '../shared/RelayVideo'
+import { EntireScreenRequired, type CaptureState, type VideoSource } from '../shared/RelayVideo'
 import { CallButton, CallIcon, ParticipantName, RoomSpeaker, SpeakerButton, VoiceRipples } from './InterviewControls'
 import FrevMeetInterviewer from './FrevMeetInterviewer'
 import FrevMeetGuide from './FrevMeetGuide'
@@ -257,13 +257,17 @@ export default function FrevMeetRoom(props: Props) {
     const opened: VideoSource[] = []
     const enable = async (source: VideoSource) => {
       if (!active()) throw new Error('The interview changed. Check the request again.')
-      if (enabled(source)) return
+      if (enabled(source)) {
+        if (source !== 'screen' || call.displaySurface === 'monitor') return
+        call.stop(source)
+      }
       if (source === 'screen' && !navigator.mediaDevices?.getDisplayMedia)
         throw new Error('Screen sharing is unavailable here. Open your invite in desktop Chrome or Edge.')
       try { await call.start(source, true) }
-      catch {
-        throw new Error(source === 'screen' ? 'Screen sharing did not start. Choose a screen and select Share.'
-          : 'Camera could not start. Check site permissions and close other apps using your camera.')
+      catch (error) {
+        if (error instanceof EntireScreenRequired) throw error
+        throw new Error(source === 'screen' ? 'Screen sharing did not start. Choose Entire Screen and select Share.'
+          : 'Camera could not start. Check site permissions and close other apps using your camera.', { cause: error })
       }
       if (!enabled(source)) throw new Error('Keep the camera and screen on, then try again.')
       opened.push(source)
@@ -274,6 +278,9 @@ export default function FrevMeetRoom(props: Props) {
       await enable('camera')
       if (!active() || !enabled('camera') || !enabled('screen'))
         throw new Error('Check camera and screen sharing and try again.')
+      const surface = call.displaySurface
+      if (surface !== 'monitor') throw new EntireScreenRequired()
+      return surface
     } catch (error) {
       // A cancelled prompt must not leave a newly shared desktop visible to the room.
       for (const source of opened) call.stop(source)
@@ -299,7 +306,7 @@ export default function FrevMeetRoom(props: Props) {
     </div>
     {blocked && !speakerMuted && <button className="fm-feedback" onClick={() => media.current?.resume()}>Enable meeting audio</button>}
     {notice && <button className="fm-feedback" onClick={() => setNotice('')}>{notice} ×</button>}
-    {connected && issue && <MeetingAccessHelp issue={issue} close={() => setIssue(undefined)} retry={() => {
+    {connected && issue && <MeetingAccessHelp entireScreen={props.guide?.candidate} issue={issue} close={() => setIssue(undefined)} retry={() => {
       const { kind } = issue
       if (kind === 'microphone' && me?.muted) void mic()
       if ((kind === 'screen' || kind === 'camera') && capture[kind] === 'off') void video(kind)
@@ -323,7 +330,8 @@ export default function FrevMeetRoom(props: Props) {
         </article>)}
         {reaction && <div className="fm-reaction" role="status">{reaction}</div>}
       </div>}
-      {connected && audioSession && props.interviewer && <FrevMeetInterviewer {...props.interviewer}
+      {connected && audioSession && props.interviewer &&
+        (!props.interviewer.candidate || (capture.screen === 'active' && capture.camera === 'active')) && <FrevMeetInterviewer {...props.interviewer}
         media={audioSession} blocked={blocked} muted={me?.muted !== false}/>}
       {pane && <aside className="iv-rail fm-rail" aria-label={pane}>
         <div className="iv-rail-title"><strong>{pane}</strong><CallButton icon="close" label="Close panel" onClick={() => setPane(undefined)}/></div>

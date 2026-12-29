@@ -1,7 +1,7 @@
-import { useEffect, useRef, type CSSProperties } from 'react'
+import { useEffect, useRef, type CSSProperties, type RefObject } from 'react'
 import './RecruitmentQProgressWater.css'
 
-function WaterHoverBubbles() {
+function WaterHoverBubbles({ words, status }: { words: RefObject<HTMLSpanElement | null>; status?: string }) {
   const layerRef = useRef<HTMLSpanElement>(null)
 
   useEffect(() => {
@@ -11,6 +11,9 @@ function WaterHoverBubbles() {
     if (!layer || !water || !card) return
 
     const motion = window.matchMedia('(prefers-reduced-motion: reduce)')
+    const labels = words.current
+    let nextWord = 0
+    let color = 0
     let pointer: { x: number; y: number } | undefined
     let dwell: number | undefined
     let stream: number | undefined
@@ -22,6 +25,31 @@ function WaterHoverBubbles() {
       pointer = undefined
     }
 
+    function emitWord() {
+      if (!status || !labels || !pointer || performance.now() < nextWord || labels.childElementCount >= 4) return
+      nextWord = performance.now() + 400
+      const word = document.createElement('span')
+      word.textContent = status
+      word.dataset.color = String(color % 4)
+      labels.append(word)
+      const bounds = labels.getBoundingClientRect()
+      const width = word.offsetWidth
+      // All labels rise at the same speed. Space their starting points even
+      // when the mouse moves back across an earlier stream.
+      const x = Math.max(5, Math.min(bounds.width - width - 5, pointer.x - bounds.left - width / 2 + (color % 2 ? 16 : -16)))
+      const y = Math.min(bounds.height - 16, Math.max(40, pointer.y - bounds.top))
+      const crowded = Array.from(labels.children).some(other => {
+        if (other === word) return false
+        const rect = other.getBoundingClientRect()
+        return Math.abs(rect.top - bounds.top - y) < 17 && rect.left < bounds.left + x + width && rect.right > bounds.left + x
+      })
+      if (crowded || width > bounds.width - 10) { word.remove(); return }
+      color++
+      word.style.left = `${x}px`
+      word.style.top = `${y}px`
+      word.addEventListener('animationend', () => word.remove(), { once: true })
+    }
+
     function wetPoint(point: NonNullable<typeof pointer>) {
       const bounds = water!.getBoundingClientRect()
       const x = point.x - bounds.left
@@ -31,6 +59,7 @@ function WaterHoverBubbles() {
     }
 
     function emit(point: NonNullable<ReturnType<typeof wetPoint>>, count: number) {
+      emitWord()
       const dense = count > 1
       for (let index = 0; index < count && layer!.childElementCount < 16; index++) {
         const bubble = document.createElement('i')
@@ -75,7 +104,7 @@ function WaterHoverBubbles() {
       }, 360)
     }
 
-    function onMotionChange() { stop(); layer!.replaceChildren() }
+    function onMotionChange() { stop(); layer!.replaceChildren(); labels?.replaceChildren() }
 
     card.addEventListener('pointerenter', onPointer, { passive: true })
     card.addEventListener('pointermove', onPointer, { passive: true })
@@ -90,21 +119,23 @@ function WaterHoverBubbles() {
       motion.removeEventListener('change', onMotionChange)
       onMotionChange()
     }
-  }, [])
+  }, [status, words])
 
   return <span className="recruitment-q-water-hover-bubbles" ref={layerRef} />
 }
 
-export default function RecruitmentQProgressWater({ percent, tone = 'aqua', direction = 'horizontal' }: {
+export default function RecruitmentQProgressWater({ percent, tone = 'aqua', direction = 'horizontal', status }: {
   percent: number | null
+  status?: string
   tone?: 'aqua' | 'green' | 'red' | 'amber' | 'violet'
   direction?: 'horizontal' | 'vertical'
 }) {
+  const words = useRef<HTMLSpanElement>(null)
   if (percent != null && (!Number.isFinite(percent) || percent < 0)) return null
   const fill = Math.min(percent ?? 0, 100)
   const vertical = direction === 'vertical'
   if (!vertical && fill === 0) return null
-  return <div className="recruitment-q-water-fill" data-tone={tone} data-direction={direction} data-empty={fill === 0 || undefined} data-full={fill === 100 || undefined}
+  return <><div className="recruitment-q-water-fill" data-tone={tone} data-direction={direction} data-empty={fill === 0 || undefined} data-full={fill === 100 || undefined}
     style={{ '--q-water-level': `${fill}%` } as CSSProperties} aria-hidden="true">
     {vertical
       ? <svg className="recruitment-q-water-edge" viewBox="0 0 800 40" preserveAspectRatio="none">
@@ -124,6 +155,8 @@ export default function RecruitmentQProgressWater({ percent, tone = 'aqua', dire
       </svg>
       <span className="recruitment-q-water-bubbles"><i /><i /><i /><i /></span>
     </>}
-    <WaterHoverBubbles />
+    <WaterHoverBubbles words={words} status={status} />
   </div>
+    {status && <span className="recruitment-q-water-words" aria-hidden="true" ref={words} />}
+  </>
 }

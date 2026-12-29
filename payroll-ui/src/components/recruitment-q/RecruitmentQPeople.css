@@ -557,6 +557,37 @@
 .recruitment-q-interview-row:is(.recruitment-q-interview-record, .recruitment-q-interview-waiting) { padding: .55rem .85rem; }
 .recruitment-q-interview-record {
   grid-template-columns: minmax(0, 1fr) minmax(0, 1.25fr) minmax(0, 1.05fr) auto;
+  row-gap: .45rem;
+}
+.recruitment-q-round-history, .recruitment-q-round-progress {
+  grid-column: 1 / -1; min-width: 0; color: var(--q-accent-ink); font-size: .75rem;
+}
+.recruitment-q-round-progress { font-weight: 700; }
+.recruitment-q-round-history > summary {
+  display: flex; align-items: center; flex-wrap: wrap; gap: .4rem; width: fit-content;
+  max-width: 100%; border: 1px solid var(--q-input); padding: .22rem .65rem;
+  border-radius: .7rem; font-weight: 700; cursor: pointer; list-style: none;
+  background: linear-gradient(#fffffff0, #e9f5ffdc); box-shadow: 0 1px 3px #104c8521;
+}
+.recruitment-q-round-history > summary::-webkit-details-marker { display: none; }
+.recruitment-q-round-history > summary:hover { border-color: currentColor; }
+.recruitment-q-round-history > summary > span:not(.anticon) { color: var(--q-muted); font-weight: 500; }
+.recruitment-q-round-history > summary > strong { padding-inline-start: .45rem; border-inline-start: 1px solid var(--q-input); }
+.recruitment-q-round-history[open] > summary .anticon { transform: rotate(180deg); }
+.recruitment-q-round-history > ol {
+  margin: .45rem 0 0; padding: 0 .75rem; list-style: none; border-radius: .7rem;
+  max-height: 19rem; overflow: auto; background: #ffffffd9; color: var(--q-ink);
+}
+.recruitment-q-round-history > ol > li {
+  display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 2fr) minmax(0, 1fr) auto;
+  align-items: center; gap: .5rem; padding-block: .55rem; overflow-wrap: anywhere;
+}
+.recruitment-q-round-history li + li { border-top: 1px solid var(--q-input); }
+.recruitment-q-round-history small { display: block; color: var(--q-muted); font-size: .72rem; }
+@container (max-width: 52rem) {
+  .recruitment-q-round-history > ol > li { grid-template-columns: minmax(0, 1fr) minmax(0, 2fr); }
+  .recruitment-q-round-history li > div:nth-child(2) { grid-area: 1 / 2 / 3 / 3; }
+  .recruitment-q-round-history .recruitment-q-interview-actions { grid-column: 1 / -1; justify-content: flex-start; }
 }
 .recruitment-q-interview-waiting { grid-template-columns: minmax(0, 1fr) minmax(0, 1.35fr) auto; }
 .recruitment-q-interview-row > div { min-width: 0; }

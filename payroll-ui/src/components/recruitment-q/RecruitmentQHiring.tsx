@@ -502,7 +502,7 @@ export default function RecruitmentQHiring({ clientId, clientName, clients, view
           ]
           return <article className="recruitment-q-card recruitment-q-glass recruitment-q-hiring-card recruitment-q-need-card recruitment-q-water-card"
             data-need-status={status} data-need-tone={progress?.tone || 'neutral'} key={row.id}>
-            {progress && <RecruitmentQProgressWater {...progress} direction="vertical" />}
+            {progress && <RecruitmentQProgressWater {...progress} direction="vertical" status={statusLabel(status, view)} />}
             <header className="recruitment-q-hiring-card-head recruitment-q-need-heading">
               <div><p className="recruitment-q-need-reference">{row.rfrNumber || 'Draft request'}</p><h2>{row.positionTitle || 'Untitled role'}</h2></div>
               <div className="recruitment-q-need-badges">
@@ -586,9 +586,9 @@ export default function RecruitmentQHiring({ clientId, clientName, clients, view
             </Space>
           </div>
           return <article className="recruitment-q-card recruitment-q-glass recruitment-q-hiring-card recruitment-q-water-card" data-posting-status={status} key={row.id}>
-            {live && <RecruitmentQProgressWater percent={openings?.percent ?? null} tone="green" direction="vertical" />}
-            {status === 'Ended' && <RecruitmentQProgressWater percent={100} tone="red" direction="vertical" />}
-            {status === 'Closed' && <RecruitmentQProgressWater percent={100} tone="violet" direction="vertical" />}
+            {live && <RecruitmentQProgressWater percent={openings?.percent ?? null} tone="green" direction="vertical" status={statusLabel(status, view)} />}
+            {status === 'Ended' && <RecruitmentQProgressWater percent={100} tone="red" direction="vertical" status="Ended" />}
+            {status === 'Closed' && <RecruitmentQProgressWater percent={100} tone="violet" direction="vertical" status="Closed" />}
             <div className="recruitment-q-hiring-card-head recruitment-q-hiring-edit-head">
               <div>
                 <h2>{row.publicTitle || row.positionTitle}</h2>

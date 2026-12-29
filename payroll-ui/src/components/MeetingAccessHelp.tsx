@@ -4,8 +4,8 @@ import './FrevMeet.css'
 
 const labels = { both: 'Camera and microphone', microphone: 'Microphone', camera: 'Camera', screen: 'Screen sharing' }
 
-export default function MeetingAccessHelp({ issue: { kind, error }, close, retry }: {
-  issue: MeetingAccessIssue; close: () => void; retry: () => void
+export default function MeetingAccessHelp({ issue: { kind, error }, close, retry, entireScreen }: {
+  issue: MeetingAccessIssue; entireScreen?: boolean; close: () => void; retry: () => void
 }) {
   const screen = kind === 'screen'
   const supported = typeof navigator.mediaDevices?.[screen ? 'getDisplayMedia' : 'getUserMedia'] === 'function'
@@ -17,6 +17,7 @@ export default function MeetingAccessHelp({ issue: { kind, error }, close, retry
       ? <p>Open the HTTPS meeting link directly in Chrome or Edge to use your devices.</p>
       : screen ? unsupported
         ? <p>This browser can’t share your screen. You can still watch presentations here. To present, open the meeting on a computer in Chrome or Edge.</p>
+        : entireScreen ? <p>Choose <b>Entire Screen</b> and select Share. Close private content first. A tab, window or unverified source cannot be shared in this interview.</p>
         : <p>Choose a tab, window or screen in the browser picker, then select Share.</p>
       : denied ? <ol className="fm-permission-steps">
         <li>In Chrome, tap the site controls next to the address, then <b>Permissions</b>.</li>

@@ -48,8 +48,8 @@ export class InterviewSessionClient {
   events(after = 0) { return this.request<InternalInterviewEvent[]>(`/events?after=${after}`) }
   consent(recording: boolean, transcription: boolean, noticeVersion: string, roomTranscript = false) { return this.request<InternalInterviewView>('/consent', { recording, transcription, noticeVersion, roomTranscript }) }
   command(action: string, revision: number, sectionSkill?: string) { return this.request<InternalInterviewView>('/command', { action, revision, sectionSkill }) }
-  questionAccess(revision: number, accept: boolean, camera: boolean, screen: boolean) {
-    return this.request<InternalInterviewView>('/question-access', { revision, accept, camera, screen })
+  questionAccess(revision: number, accept: boolean, camera: boolean, screen: boolean, displaySurface?: string) {
+    return this.request<InternalInterviewView>('/question-access', { revision, accept, camera, screen, displaySurface })
   }
   extend(revision: number, minutes: number) { return this.request<InternalInterviewView>('/extend', { revision, minutes }) }
   resetSchedule(revision: number) { return this.request<InternalInterviewView>('/schedule-reset', { revision }) }
@@ -81,7 +81,7 @@ export class InterviewSessionClient {
     return response.blob()
   }
   event(kind: string, text = '', questionEventId?: number, offsetMs?: number, eventKey: string = crypto.randomUUID()) {
-    return this.request<InternalInterviewEvent>('/events', { eventKey, kind, text, questionEventId, offsetMs }, kind === 'page-exit' || kind === 'visibility-hidden' || kind === 'question-hidden' || kind === 'blur')
+    return this.request<InternalInterviewEvent>('/events', { eventKey, kind, text, questionEventId, offsetMs }, kind === 'page-exit' || kind === 'visibility-hidden' || kind === 'question-hidden' || kind === 'question-window' || kind === 'blur')
   }
 }
 export type InterviewRecording = { id: string; interviewId: number; status: string; contentType: string; sizeBytes: number; startedAtUtc: string; endedAtUtc?: string }

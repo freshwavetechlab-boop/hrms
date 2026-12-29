@@ -171,6 +171,8 @@ public class RecruitmentCandidateApplication
     public long? ActiveInterviewId { get; set; }
     public bool ActiveInternalRoom { get; set; }
     public bool HasPriorInterview { get; set; }
+    public string LatestInterviewResult { get; set; } = "";
+    public bool InterviewDecisionPending { get; set; }
     public string? AtsJobStatus { get; set; }
     public string? AtsJobError { get; set; }
     public long Id { get; set; }
@@ -488,7 +490,11 @@ public class OverrideApplicationScoreRequest
 
 public class RecruitmentInterview
 {
+    public int PlannedRoundCount { get; set; }
+    public bool ReachedOffer { get; set; }
     public bool RoomClosed { get; set; }
+    public bool CanPlanAnotherRound { get; set; }
+    public bool HasPanelFeedback { get; set; }
     public DateTime? RoomEndsAtUtc { get; set; }
     public string? RoomStatus { get; set; }
     public long CandidateId { get; set; }
@@ -548,6 +554,7 @@ public class RecruitmentInterview
 
 public sealed class RecruitmentInterviewsPage
 {
+    public bool GroupedByApplication { get; init; }
     public IReadOnlyList<RecruitmentInterview> Rows { get; set; } = [];
     public long Total { get; set; }
     public int Page { get; set; } = 1;

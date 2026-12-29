@@ -166,7 +166,7 @@ export default function RecruitmentQInterview({ row, interview, initialMode, can
     ...(roundIssue ? [{ label: 'Round', message: roundIssue, fix: roundLocked ? undefined : () => setActiveField('round') }] : []),
     ...(panelIssue ? [{ label: 'Interview panel', message: panelIssue, fix: schedulingLocked ? undefined : () => setActiveField('panel') }] : []),
   ]
-  return <><RecruitmentQEditorDrawer title={interview ? 'Edit interview' : 'Plan interview'} eyebrow={row.applicationCode || undefined}
+  return <><RecruitmentQEditorDrawer title={initialMode === 'decision' ? 'Record final decision' : interview ? 'Edit interview' : 'Plan interview'} eyebrow={row.applicationCode || undefined}
     description={<>{[row.candidateName, row.positionTitle].filter(Boolean).join(' · ')}<InterviewCandidateEmail row={row} /></>} width="min(650px, 100vw)" open
     onClose={close} closable={!busy} maskClosable={!busy} keyboard={!busy} footer={<div className="recruitment-q-editor-footer">
       <Button onClick={close} disabled={busy}>Cancel</Button>
@@ -176,6 +176,9 @@ export default function RecruitmentQInterview({ row, interview, initialMode, can
     {error && <Alert type="error" showIcon message={error} />}
     {context?.schedulingMessage ? <Alert type="info" showIcon message={context.schedulingMessage} /> : <Spin spinning={loading}><div className="recruitment-q-editor-stack">
       {interview && <RecruitmentQEditIssues issues={issues} />}
+      {initialMode === 'decision' && interview && <Alert type="info" showIcon
+        message={'Decision approver · ' + (interview.decisionApproverName || 'Unassigned')}
+        description="Panel feedback is a recommendation. Saving this final decision can move this application to the next stage or mark it as not selected." />}
       <section className="recruitment-q-editor-section"><h3>Round and timing</h3><div className="recruitment-q-editor-grid">
         {editField('round', 'Round', round, <Input aria-label="Round" value={round} disabled={roundLocked || busy || loading}
           onChange={event => { setRound(event.target.value); setDirty(true) }} />, roundLocked, roundIssue)}

@@ -59,7 +59,7 @@ export default function RoleGuideCard({ client, job, values, missing, requester,
     description: values.description?.trim() && !missing.includes('description') ? 'View description' : '',
   }
   return <section className="role-snapshot recruitment-q-water-card" aria-label="Role progress">
-    <RecruitmentQProgressWater percent={percent} tone={missing.length ? 'aqua' : 'green'} direction="vertical" />
+    <RecruitmentQProgressWater percent={percent} tone={missing.length ? 'aqua' : 'green'} direction="vertical" status={missing.length ? 'In progress' : 'Ready to review'} />
     <header>
       <div><small>{client} · {job ? 'Job' : 'Hiring need'}</small>
         <h2>{values.title?.trim() || (job ? 'New job' : 'New hiring need')}</h2></div>

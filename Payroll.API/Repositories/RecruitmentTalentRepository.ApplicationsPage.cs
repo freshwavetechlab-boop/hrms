@@ -166,6 +166,9 @@ public sealed partial class RecruitmentTalentRepository
                     if (!rows.TryGetValue(group.Key, out var row)) continue;
                     var context = new RecruitmentInterviewSchedulingContext();
                     FillQuickSchedule(context, group);
+                    var latest = group.MaxBy(item => item.Id)!;
+                    row.LatestInterviewResult = latest.Status == "Completed" ? latest.Result : "Pending";
+                    row.InterviewDecisionPending = row.LatestInterviewResult == "Pending" && latest.HasPanelFeedback;
                     row.HasPriorInterview = true;
                     row.ActiveInterviewId = context.ActiveInterviewId;
                     row.ActiveInternalRoom = context.ActiveInternalRoom;

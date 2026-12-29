@@ -58,7 +58,7 @@ export default function InterviewSummary({ context, view, candidate, roomId, dat
     : closing ? 'Closing the room…' : ['Closed', 'Finalizing', 'Releasing'].includes(view.mediaState || '') ? 'Room closed for everyone'
     : view.status === 'Cancelled' ? 'Interview cancelled' : view.status === 'No Show' ? 'Interview did not start' : 'Interview ended'
   const sub = events.some(e => e.source === 'server' && e.kind === 'tab-limit-reached')
-    ? 'The interview ended after four reported tab switches. This does not decide the hiring outcome.'
+    ? 'The interview ended after four reported tab or window switches. This does not decide the hiring outcome.'
     : departure ? rejoin ? 'The room is still open. You can rejoin while the interview is in progress.' : 'Rejoin is unavailable while the room is closed or unreachable.'
     : closing ? 'Waiting for the video server to confirm. FrevOne will retry automatically.'
     : candidate ? 'You can close this tab. Contact your recruiter if you have questions.'

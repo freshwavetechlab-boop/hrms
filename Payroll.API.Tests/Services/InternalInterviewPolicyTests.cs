@@ -39,11 +39,12 @@ public sealed class InternalInterviewPolicyTests
     {
         var session = Guided();
         InternalInterviewRepository.VerifyQuestionAccess(session, new(0, false, false, false));
-        InternalInterviewRepository.VerifyQuestionAccess(session, new(0, true, true, true));
-        foreach (var response in new QuestionAccess[] { new(0,true,true,false), new(0,true,false,true), new(1,true,true,true) })
+        InternalInterviewRepository.VerifyQuestionAccess(session, new(0, true, true, true, "monitor"));
+        foreach (var response in new QuestionAccess[] { new(0,true,true,false,"monitor"), new(0,true,false,true,"monitor"), new(1,true,true,true,"monitor"),
+            new(0,true,true,true), new(0,true,true,true,"window"), new(0,true,true,true,"browser") })
             Assert.Throws<InternalInterviewException>(() => InternalInterviewRepository.VerifyQuestionAccess(session, response));
         session.Control = "Human";
-        Assert.Throws<InternalInterviewException>(() => InternalInterviewRepository.VerifyQuestionAccess(session, new(0,true,true,true)));
+        Assert.Throws<InternalInterviewException>(() => InternalInterviewRepository.VerifyQuestionAccess(session, new(0,true,true,true,"monitor")));
     }
 
     [Fact]
@@ -53,6 +54,8 @@ public sealed class InternalInterviewPolicyTests
         Assert.False(InternalInterviewRepository.CountsAsSwitch(session, null));
         session.Control = "AI";
         Assert.True(InternalInterviewRepository.CountsAsSwitch(session, "session-ai"));
+        Assert.False(InternalInterviewRepository.CountsAsSwitch(session, "question-window"));
+        Assert.True(InternalInterviewRepository.CountsAsSwitch(session, "focus"));
         Assert.False(InternalInterviewRepository.CountsAsSwitch(session, "question-hidden"));
         Assert.True(InternalInterviewRepository.CountsAsSwitch(session, "visibility-visible"));
         Assert.Equal(new[] { "tab-warning", "tab-warning", "tab-warning", "tab-limit-reached" },

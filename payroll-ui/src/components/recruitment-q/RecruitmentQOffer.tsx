@@ -123,7 +123,7 @@ export function RecruitmentQOfferCard({ row, joining, children, statusMenu, stat
   const finalStatus = row.finalApprovalStatus && row.finalApprovalStatus !== 'Not requested' ? row.finalApprovalStatus : undefined
   const showDetails = Boolean(row.offerTemplateName || row.approvedBudgetAmount > 0 || row.stageOfferConfigurationId || row.approvalPolicy || roster?.documentIssues?.length || row.finalOfferMailState && row.offerMailState)
   return <article className="recruitment-q-glass recruitment-q-rise recruitment-q-offer-card recruitment-q-water-card" data-offer-tone={progress.tone}>
-    <RecruitmentQProgressWater {...progress} direction="vertical" />
+    <RecruitmentQProgressWater {...progress} direction="vertical" status={statusLabel} />
     <header className="recruitment-q-offer-card-heading">
       <div>
         <span className="recruitment-q-offer-reference">{row.sourceType === 'Roster' ? 'Employee list' : 'Pipeline offer'} · {row.offerNumber}</span>

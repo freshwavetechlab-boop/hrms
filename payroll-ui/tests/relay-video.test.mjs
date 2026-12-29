@@ -127,3 +127,27 @@ test('video packets avoid the 640-byte voice frame size', () => {
   assert.equal(decoded.data[631], 42)
   assert.equal(unpackVideo(new ArrayBuffer(640)), undefined)
 })
+
+test('a required monitor is checked before publication and rejected tracks are released', async () => {
+  for (const surface of ['window', 'browser', undefined, 'monitor']) {
+    const stream = camera()
+    stream.track.getSettings = () => ({ displaySurface: surface })
+    const { video, player, formats, states, EntireScreenRequired } = harness({ display: async options => {
+      assert.equal(options.video.displaySurface, 'monitor')
+      return stream
+    } })
+    player.videoWidth = 960
+    player.videoHeight = 540
+    if (surface === 'monitor') {
+      await video.start('screen', undefined, true)
+      assert.equal(states.screen, 'active')
+      assert.equal(video.displaySurface, 'monitor')
+      video.stop('screen')
+    } else {
+      await assert.rejects(video.start('screen', undefined, true), EntireScreenRequired)
+      assert.equal(formats.length, 0)
+    }
+    assert.equal(states.screen, 'off')
+    assert.equal(stream.track.readyState, 'ended')
+  }
+})

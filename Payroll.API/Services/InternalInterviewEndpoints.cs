@@ -193,7 +193,7 @@ public static class InternalInterviewEndpoints
             InternalInterviewTransport transport, InternalInterviewMediaStore media, HttpContext context) =>
         {
             var result = await repository.AddEventAsync(await CandidateAccess(id, repository, links, context), request);
-            if (request.Kind == "question-hidden" && result.Kind == "tab-limit-reached")
+            if (result.Kind == "tab-limit-reached")
                 await repository.ReconcileMediaAsync(id, transport, media, CancellationToken.None);
             return Results.Ok(result);
         });

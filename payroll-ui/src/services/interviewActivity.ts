@@ -1,7 +1,7 @@
 import type { InternalInterviewEvent } from '../types/internalInterviews'
 
 const browserLabels = new Map(Object.entries({
-  'question-hidden': 'Question tab hidden', 'screen-on': 'Screen sharing on', 'screen-off': 'Screen sharing stopped',
+  'question-hidden': 'Question tab hidden', 'question-window': 'Interview window lost focus', 'screen-on': 'Screen sharing on', 'screen-off': 'Screen sharing stopped',
   'screen-window': 'Sharing a window', 'screen-tab': 'Sharing a tab', 'screen-monitor': 'Sharing a full screen',
   'window-resized': 'Interview window resized', 'questions-accepted': 'Candidate opened questions',
   'questions-declined': 'Candidate chose to continue talking',
@@ -15,7 +15,7 @@ const browserLabels = new Map(Object.entries({
 }))
 const sessionLabels = new Map(Object.entries({
   'questions-requested': 'Host requested questions', 'time-extended': 'Interview time extended',
-  'tab-warning': 'Tab switch warning', 'tab-limit-reached': 'Room ended after fourth tab switch',
+  'tab-warning': 'Tab or window warning', 'tab-limit-reached': 'Room ended after fourth tab or window switch',
   'invites-sent': 'Interview invitations sent',
   configured: 'Interview configured', 'link-issued': 'Candidate link created', consent: 'Candidate agreed to the notice',
   'session-start': 'Room opened', 'session-complete': 'Room closed for everyone',

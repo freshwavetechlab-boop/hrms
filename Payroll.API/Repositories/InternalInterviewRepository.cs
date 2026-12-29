@@ -426,8 +426,8 @@ public sealed partial class InternalInterviewRepository(IConfiguration configura
         var recent = await db.ExecuteScalarAsync<int>("SELECT COUNT(*) FROM recruitment_internal_interview_events WHERE InterviewId=@Id AND Actor=@Actor AND CreatedAtUtc>=@Since", new { Id = session.InterviewId, access.Actor, Since = Now.AddMinutes(-1) }, tx);
         Require(recent < 120, "Too many session events; retry shortly.", 429);
         var eventId = await AppendAsync(db, tx, session.InterviewId, input.EventKey, input.Kind, access.Actor, access.IsCandidate ? "candidate-reported" : "panel", input.Text, input.QuestionEventId, input.OffsetMs);
-        if (access.IsCandidate && input.Kind == "question-hidden")
-            eventId = await CheckTabLimitAsync(db, tx, session, eventId);
+        if (access.IsCandidate && input.Kind is ("question-hidden" or "question-window"))
+            eventId = await CheckSwitchLimitAsync(db, tx, session, eventId, input.Kind);
         var result = await db.QuerySingleAsync<InternalInterviewEvent>("SELECT * FROM recruitment_internal_interview_events WHERE Id=@Id", new { Id = eventId }, tx);
         await tx.CommitAsync(); return result;
     }

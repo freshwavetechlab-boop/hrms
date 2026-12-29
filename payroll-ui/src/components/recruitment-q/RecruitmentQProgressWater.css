@@ -111,6 +111,24 @@
 .recruitment-q-water-fill[data-empty] .recruitment-q-waterline { stroke-width: 2; }
 
 .recruitment-q-water-bubbles, .recruitment-q-water-hover-bubbles { position: absolute; inset: 0; }
+.recruitment-q-water-words {
+  position: absolute; inset: 0; z-index: -1; border-radius: inherit; overflow: hidden;
+  pointer-events: none; user-select: none;
+}
+.recruitment-q-water-words > span {
+  position: absolute; white-space: nowrap; width: max-content; font-size: 11px;
+  font-weight: 700; line-height: 14px; animation: recruitment-q-status-rise 1.7s linear both;
+}
+.recruitment-q-water-words > [data-color="0"] { color: #1747b8; }
+.recruitment-q-water-words > [data-color="1"] { color: #7626a7; }
+.recruitment-q-water-words > [data-color="2"] { color: #00695f; }
+.recruitment-q-water-words > [data-color="3"] { color: #ae235e; }
+@keyframes recruitment-q-status-rise {
+  0% { opacity: 0; transform: translateY(0); }
+  15% { opacity: .27; }
+  60% { opacity: .17; }
+  100% { opacity: 0; transform: translateY(-76px); }
+}
 .recruitment-q-water-bubbles > i {
   position: absolute;
   inset-block: 0;
@@ -164,5 +182,5 @@
 @media (prefers-reduced-motion: reduce) {
   .recruitment-q-water-fill, .recruitment-q-water-fill[data-direction='vertical'], .recruitment-q-water-fill[data-direction='vertical'] .recruitment-q-water-edge,
   .recruitment-q-water-edge, .recruitment-q-water-current { animation: none; transition: none; }
-  .recruitment-q-water-bubbles, .recruitment-q-water-hover-bubbles { display: none; }
+  .recruitment-q-water-bubbles, .recruitment-q-water-hover-bubbles, .recruitment-q-water-words { display: none; }
 }

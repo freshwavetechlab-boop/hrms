@@ -49,7 +49,7 @@ dialog.fm-prompt::backdrop { background:#0c203d66; backdrop-filter:blur(10px); }
 .fm-top:has(.fm-capture) { flex-wrap:wrap; gap:8px; }
 .fm-top .fm-capture { padding:5px 10px; border-radius:18px; background:#652939; color:#ffe7eb; font-size:12px; white-space:nowrap; }
 .fm-top { padding:8px; min-height:52px; color:#d7e4f4; }
-.fm-top strong { font-size:18px; letter-spacing:-.5px; color:white; display:flex; align-items:center; gap:8px; }
+.fm-top > strong { font-size:18px; letter-spacing:-.5px; color:white; display:flex; align-items:center; gap:8px; }
 .fm-top i,.fm-wait i { width:22px; height:22px; border-radius:7px; background:linear-gradient(135deg,#82dcff,#2986ef 65%,#0b59d1); box-shadow:inset 0 1px 3px #ffffff90; }
 .fm-top > span { flex:1; min-width:0; overflow:hidden; white-space:nowrap; text-overflow:ellipsis; }
 .fm-top i { display:grid; place-items:center; width:30px; height:30px; border-radius:10px; }

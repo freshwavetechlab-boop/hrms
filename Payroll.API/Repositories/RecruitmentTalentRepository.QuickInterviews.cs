@@ -48,6 +48,17 @@ FROM recruitment_internal_interview_sessions WHERE InterviewId IN @Ids", new { I
         room.RoomStatus = session.Status;
     }
 
+    // A panel vote never records a hiring decision. A failed/abandoned room with
+    // no feedback can still be retried. Keep a separate decision per application.
+    internal static string RoundBlock(RecruitmentInterview? last)
+    {
+        if (last is null) return "";
+        if (last.Result == "Rejected") return "The final decision for this application is Rejected.";
+        if (last.Status is "Scheduled" or "Rescheduled" && last.HasPanelFeedback)
+            return "Panel feedback received. Ask the decision approver to record the final result before scheduling another round.";
+        return "";
+    }
+
     internal static void FillQuickSchedule(RecruitmentInterviewSchedulingContext context, IEnumerable<RecruitmentInterview> history)
     {
         var previous = history.Where(r => !r.IsStandalone && r.Status is not ("Cancelled" or "No Show")).OrderByDescending(r => r.Id).ToList();
@@ -57,6 +68,12 @@ FROM recruitment_internal_interview_sessions WHERE InterviewId IN @Ids", new { I
             context.ActiveInterviewId = active.Id;
             context.ActiveInternalRoom = active.Mode == "Virtual" && active.LocationOrLink == InternalInterviewPolicy.InternalDestination;
             context.SchedulingMessage = $"{active.RoundCode} is already scheduled. Use the existing interview to join or change the time.";
+            return;
+        }
+        var block = RoundBlock(previous.FirstOrDefault());
+        if (block.Length > 0)
+        {
+            context.SchedulingMessage = block;
             return;
         }
         if (context.RoundPlan is not null)
@@ -72,8 +89,9 @@ FROM recruitment_internal_interview_sessions WHERE InterviewId IN @Ids", new { I
 
     private static async Task<List<RecruitmentInterview>> QuickHistoryAsync(MySqlConnection db, params long[] applicationIds)
     {
-        var history = (await db.QueryAsync<RecruitmentInterview>(@"SELECT Id,ApplicationId,RoundCode,Status,Mode,LocationOrLink,TimeZoneId,ScheduledEnd
-FROM recruitment_interviews WHERE ApplicationId IN @Ids AND IsStandalone=FALSE AND Mode<>'TestMeeting'
+        var history = (await db.QueryAsync<RecruitmentInterview>(@"SELECT i.Id,i.ApplicationId,i.RoundCode,i.Status,i.Result,i.Mode,i.LocationOrLink,i.TimeZoneId,i.ScheduledEnd,
+EXISTS(SELECT 1 FROM recruitment_interview_feedback feedback WHERE feedback.InterviewId=i.Id) HasPanelFeedback
+FROM recruitment_interviews i WHERE i.ApplicationId IN @Ids AND i.IsStandalone=FALSE AND i.Mode<>'TestMeeting'
 AND Status NOT IN ('Cancelled','No Show')", new { Ids = applicationIds })).ToList();
         await MarkClosedRoomsAsync(db, history);
         return history;

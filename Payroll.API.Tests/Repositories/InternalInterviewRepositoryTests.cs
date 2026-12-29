@@ -78,7 +78,7 @@ public sealed class InternalInterviewRepositoryTests
             var stored = await repository.SaveStudioAsync(10, studio, scheduler);
             var read = await repository.StudioPlanAsync(10, scheduler);
             Assert.Equal(stored.Version, read.Version);
-            Assert.Equal("keep", await db.ExecuteScalarAsync<string>("SELECT SnapshotJson->>'$.title' FROM recruitment_open_positions WHERE Id=10"));
+            Assert.Equal("keep", await db.ExecuteScalarAsync<string>("SELECT JSON_UNQUOTE(JSON_EXTRACT(SnapshotJson,'$.title')) FROM recruitment_open_positions WHERE Id=10"));
             var reordered = await repository.SaveStudioAsync(10, studio with { Version = read.Version, Questions = [..read.Questions.AsEnumerable().Reverse()] }, scheduler);
             Assert.Equal(stored.Questions[1].Id, reordered.Configuration!.QuestionIds[0]);
             await Assert.ThrowsAsync<InternalInterviewException>(() => repository.SaveStudioAsync(10, studio, scheduler));
@@ -164,14 +164,15 @@ public sealed class InternalInterviewRepositoryTests
             var aiLink = new InterviewCandidateTicket(9, aiSession.LinkVersion, aiSession.LinkExpiresAtUtc);
             await repository.ConsentAsync(await repository.AccessAsync(9, null, aiLink), new(false, true, InternalInterviewPolicy.ConsentNoticeVersion));
             aiSession = await repository.CommandAsync(9, new("start", (await repository.AccessAsync(9, panel)).Session.Revision), panel);
-            async Task<InternalInterviewSession> StartQuestions(InternalInterviewSession active, InterviewCandidateTicket access)
+            async Task<InternalInterviewSession> StartQuestions(InternalInterviewSession active, InterviewCandidateTicket access, string? section = null)
             {
                 var id = active.InterviewId;
                 await db.ExecuteAsync("UPDATE recruitment_internal_interview_sessions SET MediaState='Ready' WHERE InterviewId=@id", new { id });
-                var request = await repository.CommandAsync(id, new("ai", active.Revision), scheduler);
+                var request = await repository.CommandAsync(id, new("ai", active.Revision, section), scheduler);
                 var person = await repository.AccessAsync(id, null, access);
                 await repository.AddEventAsync(person, new(Guid.NewGuid().ToString(), "media-connected", ""));
-                await repository.AnswerQuestionRequestAsync(person, new(request.Revision, true, true, true));
+                await Assert.ThrowsAsync<InternalInterviewException>(() => repository.AnswerQuestionRequestAsync(person, new(request.Revision, true, true, true, "window")));
+                await repository.AnswerQuestionRequestAsync(person, new(request.Revision, true, true, true, "monitor"));
                 return (await repository.AccessAsync(id, scheduler)).Session;
             }
             var model = new MockInterviewModel(); var ai = new InternalInterviewAiService(model);
@@ -185,6 +186,14 @@ public sealed class InternalInterviewRepositoryTests
             Assert.DoesNotContain(await repository.EventsAsync(await repository.AccessAsync(9, panel)), e => e.Kind == "introduction");
             await repository.AddEventAsync(await repository.AccessAsync(9, null, aiLink), new(Guid.NewGuid().ToString(), "media-connected", ""));
             aiSession = await StartQuestions(aiSession, aiLink);
+            var reporting = await repository.AccessAsync(9, null, aiLink);
+            async Task<string> Report(string kind) =>
+                (await repository.AddEventAsync(reporting, new(Guid.NewGuid().ToString(), kind, ""))).Kind;
+            Assert.Equal("blur", await Report("blur"));
+            Assert.Equal("tab-warning", await Report("question-window"));
+            Assert.Equal("question-hidden", await Report("question-hidden"));
+            await Report("focus");
+            Assert.Equal("tab-warning", await Report("question-window"));
             Assert.Contains(9L, await repository.PendingAiAsync());
             await repository.ProcessAiAsync(9, ai, CancellationToken.None); // introduction
             await repository.ProcessAiAsync(9, ai, CancellationToken.None); // bank question, no inference
@@ -242,15 +251,16 @@ public sealed class InternalInterviewRepositoryTests
             await repository.ConsentAsync(await repository.AccessAsync(10, null, hybridLink), new(false, true, InternalInterviewPolicy.ConsentNoticeVersion));
             hybrid = await repository.CommandAsync(10, new("start", (await repository.AccessAsync(10, panel)).Session.Revision), panel);
             await Assert.ThrowsAsync<InternalInterviewException>(() => repository.CommandAsync(10, new("ai", hybrid.Revision, "Unapproved topic"), panel));
-            hybrid = await repository.CommandAsync(10, new("ai", hybrid.Revision, "Security"), panel);
+            await Assert.ThrowsAsync<InternalInterviewException>(() => repository.CommandAsync(10, new("ai", hybrid.Revision, "Unapproved topic"), scheduler));
+            hybrid = await StartQuestions(hybrid, hybridLink, "Security");
             await repository.ProcessAiAsync(10, ai, default); await repository.ProcessAiAsync(10, ai, default);
             var securityQuestion = Assert.Single(await repository.EventsAsync(await repository.AccessAsync(10, null, hybridLink)), e => e.Kind == "question");
             Assert.Equal(second.Question, securityQuestion.Text);
             await repository.AddEventAsync(await repository.AccessAsync(10, null, hybridLink), new(Guid.NewGuid().ToString(), "answer", "I deny cross-client data access.", securityQuestion.Id));
             await repository.ProcessAiAsync(10, ai, default);
             Assert.Single(await repository.EventsAsync(await repository.AccessAsync(10, panel)), e => e.Kind == "questions-finished");
-            hybrid = await repository.CommandAsync(10, new("human", hybrid.Revision), panel);
-            hybrid = await repository.CommandAsync(10, new("ai", hybrid.Revision, "Testing"), panel);
+            hybrid = await repository.CommandAsync(10, new("human", hybrid.Revision), scheduler);
+            hybrid = await StartQuestions(hybrid, hybridLink, "Testing");
             await repository.ProcessAiAsync(10, ai, default);
             Assert.Contains(await repository.EventsAsync(await repository.AccessAsync(10, panel)), e => e.Kind == "question" && e.Text == question.Question);
             // The closure lane wins over ordinary maintenance and healthy sessions rotate out of the first batch.
@@ -379,7 +389,19 @@ public sealed class InternalInterviewRepositoryTests
             Assert.Equal(2, dedupEvents.Count(e => e.Kind == "question"));
             Assert.Single(dedupEvents, e => e.Kind == "questions-finished");
             Assert.DoesNotContain(dedupEvents, e => e.Kind == "ai-error");
-            await repository.CommandAsync(15, new("complete", dedup.Revision), scheduler);
+            var sharedCounter = await repository.AccessAsync(15, null, dedupLink);
+            foreach (var kind in new[] { "question-hidden", "question-window", "question-hidden", "question-window" })
+            {
+                await repository.AddEventAsync(sharedCounter, new(Guid.NewGuid().ToString(), "focus", ""));
+                await repository.AddEventAsync(sharedCounter, new(Guid.NewGuid().ToString(), kind, ""));
+            }
+            var afterSwitchLimit = await repository.AccessAsync(15, scheduler);
+            Assert.Equal("Completed", afterSwitchLimit.Session.Status);
+            Assert.Equal("Closing", afterSwitchLimit.Session.MediaState);
+            var switches = await repository.EventsAsync(afterSwitchLimit);
+            Assert.Equal(3, switches.Count(e => e.Kind == "tab-warning"));
+            Assert.Single(switches, e => e.Kind == "tab-limit-reached");
+            Assert.Equal("Pending", await db.ExecuteScalarAsync<string>("SELECT Result FROM recruitment_interviews WHERE Id=15"));
 
             // Drain pauses admission only. Existing live evidence and human completion remain usable.
             config["InternalInterviews:DrainMode"] = "true";
@@ -392,7 +414,10 @@ public sealed class InternalInterviewRepositoryTests
             Assert.Equal(503, (await Assert.ThrowsAsync<InternalInterviewException>(() => repository.CommandAsync(11, new("start", rescheduled.Revision), scheduler))).StatusCode);
             var drainingLive = await repository.AccessAsync(12, panel);
             await repository.AddEventAsync(drainingLive, new(Guid.NewGuid().ToString(), "note", "Human evidence can still be saved while draining."));
-            await repository.CommandAsync(12, new("complete", drainingLive.Session.Revision), panel);
+            // A lobby moderator can admit guests. Only a room host can end the call.
+            Assert.Equal(403, (await Assert.ThrowsAsync<InternalInterviewException>(() =>
+                repository.CommandAsync(12, new("complete", drainingLive.Session.Revision), panel))).StatusCode);
+            await repository.CommandAsync(12, new("complete", drainingLive.Session.Revision), scheduler);
             await repository.ReconcileMediaAsync(12, transport, media, default);
             Assert.Equal("Closed", (await repository.AccessAsync(12, scheduler)).Session.MediaState);
             Assert.Equal("Pending", await db.ExecuteScalarAsync<string>("SELECT Result FROM recruitment_interviews WHERE Id=12"));
@@ -447,6 +472,7 @@ public sealed class InternalInterviewRepositoryTests
             ["InternalInterviews:RecordingDirectory"] = mediaRoot.FullName, ["AttachmentStorage:DataRootPath"] = Path.Combine(mediaRoot.FullName, "different-api-data-root") });
         var links = new InternalInterviewLinks(new EphemeralDataProtectionProvider(), builder.Configuration, TimeProvider.System);
         builder.Services.AddSingleton(new InternalInterviewRepository(builder.Configuration, TimeProvider.System)); builder.Services.AddSingleton(links);
+        builder.Services.AddSingleton(new AuthRepository(builder.Configuration));
         builder.Services.AddSingleton(new InternalInterviewAiService(new MockInterviewModel()));
         // Transport is present for endpoint binding, but any accidental call goes to a strict mock.
         builder.Services.AddSingleton(new InternalInterviewTransport(builder.Configuration, new MockMediaFactory(), TimeProvider.System));

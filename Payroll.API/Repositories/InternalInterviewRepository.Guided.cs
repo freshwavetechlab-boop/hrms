@@ -14,7 +14,8 @@ public sealed partial class InternalInterviewRepository
             && InterviewGuestLobby.Ready(session) && session.TranscriptionConsent
             && session.Configuration.Mode is "AI" or "Hybrid" && session.Questions.Count > 0
             && FrevMeet.Pinned(session.ConfigurationJson) != null, "The question request has changed. Try again.", 409);
-        Require(!response.Accept || (response.Camera && response.Screen), "Turn on camera and share your screen to start questions.");
+        Require(!response.Accept || (response.Camera && response.Screen && response.DisplaySurface == "monitor"),
+            "Turn on your camera and choose Entire Screen to start questions.");
     }
 
     internal async Task AnswerQuestionRequestAsync(InterviewAccess access, QuestionAccess response)
@@ -34,26 +35,26 @@ public sealed partial class InternalInterviewRepository
         session.Control = response.Accept ? "AI" : "Human";
         await SaveSessionAsync(db, tx, session);
         await AppendAsync(db, tx, id, Guid.NewGuid().ToString(), response.Accept ? "questions-accepted" : "questions-declined",
-            "candidate", "candidate-reported", response.Accept ? "Candidate reported camera and screen sharing on." : "Candidate chose to continue talking.");
+            "candidate", "candidate-reported", response.Accept ? "Candidate reported camera and entire screen sharing on." : "Candidate chose to continue talking.");
         if (response.Accept)
             await AppendAsync(db, tx, id, Guid.NewGuid().ToString(), "session-ai", request.Actor, request.Source, request.Text);
         await tx.CommitAsync();
     }
 
-    // Only an actual transition to hidden during guided questions counts. Never score a
-    // focus change, resize, permission dialog, duplicate POST or an introduction event.
+    // Only guided switch events count. Raw blur/resize events stay review-only.
+    // A single loss of focus can also hide the document, so wait for a return before counting again.
     internal static bool CountsAsSwitch(InternalInterviewSession session, string? previous) =>
         session.Control == "AI" && InterviewGuestLobby.Ready(session) && session.TranscriptionConsent
-        && FrevMeet.Pinned(session.ConfigurationJson) != null && previous != "question-hidden";
+        && FrevMeet.Pinned(session.ConfigurationJson) != null && previous is not ("question-hidden" or "question-window");
 
     internal static string SwitchAction(int previousWarnings) => previousWarnings < 3 ? "tab-warning" : "tab-limit-reached";
 
-    private async Task<long> CheckTabLimitAsync(MySqlConnection db, MySqlTransaction tx, InternalInterviewSession session, long eventId)
+    private async Task<long> CheckSwitchLimitAsync(MySqlConnection db, MySqlTransaction tx, InternalInterviewSession session, long eventId, string trigger)
     {
         var id = session.InterviewId;
         var previous = await db.ExecuteScalarAsync<string>("""
             SELECT Kind FROM recruitment_internal_interview_events WHERE InterviewId=@id AND Id<@eventId
-            AND (Kind='session-ai' OR (Actor='candidate' AND Kind IN ('visibility-visible','question-hidden','media-connected')))
+            AND (Kind='session-ai' OR (Actor='candidate' AND Kind IN ('visibility-visible','focus','question-hidden','question-window','media-connected')))
             ORDER BY Id DESC LIMIT 1
             """, new { id, eventId }, tx);
         if (!CountsAsSwitch(session, previous)) return eventId;
@@ -70,7 +71,8 @@ public sealed partial class InternalInterviewRepository
             session.MediaState = "Closing";
             await SaveSessionAsync(db, tx, session);
         }
+        var label = trigger == "question-window" ? "Window focus lost" : "Tab hidden";
         return await AppendAsync(db, tx, id, $"switch:{eventId}", kind, "server", "server",
-            kind == "tab-warning" ? $"Tab switch warning {count + 1} of 3." : "Fourth reported tab switch ended this room. Hiring outcome unchanged.");
+            kind == "tab-warning" ? $"{label}. Warning {count + 1} of 3." : $"{label}. Fourth reported switch ended the room. Hiring outcome unchanged.");
     }
 }

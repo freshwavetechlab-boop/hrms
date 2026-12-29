@@ -2012,13 +2012,14 @@ VALUES (@StageId,'RecruiterReview','Recruiter continued with advisory ATS checks
         return applied.Result is null ? (null, applied.Error) : (applied.Result, "");
     }
 
-    internal const string ActiveApplicationTransitionsSql = @"
+    internal static readonly string ActiveApplicationTransitionsSql = @"
 FROM recruitment_candidate_applications a
 JOIN recruitment_application_pipeline_instances pi ON pi.ApplicationId=a.Id
 JOIN recruitment_application_stage_instances si ON si.Id=pi.CurrentStageInstanceId AND si.Status IN ('Active','Paused')
 JOIN recruitment_pipeline_transitions t ON t.FromStageId=si.PipelineStageId AND t.PipelineVersionId=pi.PipelineVersionId AND t.IsActive=TRUE
 JOIN recruitment_pipeline_stages f ON f.Id=t.FromStageId AND f.CardScope='Application' AND f.IsActive=TRUE
-JOIN recruitment_pipeline_stages n ON n.Id=t.ToStageId AND n.CardScope='Application' AND n.IsActive=TRUE";
+JOIN recruitment_pipeline_stages n ON n.Id=t.ToStageId AND n.CardScope='Application' AND n.IsActive=TRUE
+ AND (n.StageType<>'Offer' OR " + RecruitmentInterviewRounds.OfferAllowed("f.StageType", "si.Id") + ")";
 
     public async Task<IEnumerable<RecruitmentPipelineTransition>> GetAvailableTransitionsAsync(long applicationId, AuthUser user)
     {
@@ -2540,6 +2541,14 @@ AND f.Id IS NULL", new { Id = applicationId,StageId=interviewStageInstanceId });
 
     private static async Task<string> InterviewRoundsTransitionErrorAsync(MySqlConnection db,long applicationId,long transitionId,MySqlTransaction? tx=null)
     {
+        var blockedOffer = await db.ExecuteScalarAsync<bool>(@"SELECT EXISTS(SELECT 1 FROM recruitment_candidate_applications a
+JOIN recruitment_pipeline_transitions t ON t.Id=@TransitionId
+JOIN recruitment_pipeline_stages source ON source.Id=t.FromStageId
+JOIN recruitment_pipeline_stages target ON target.Id=t.ToStageId AND target.StageType='Offer'
+JOIN recruitment_application_pipeline_instances currentFlow ON currentFlow.ApplicationId=a.Id
+WHERE a.Id=@ApplicationId AND NOT " + RecruitmentInterviewRounds.OfferAllowed("source.StageType","currentFlow.CurrentStageInstanceId")
+            + ")",new { ApplicationId=applicationId,TransitionId=transitionId },tx);
+        if (blockedOffer) return "Record a passing final decision for this application and complete its required rounds before preparing an offer.";
         var incomplete=await db.ExecuteScalarAsync<bool>(@"SELECT EXISTS(SELECT 1 FROM recruitment_candidate_applications a
 JOIN recruitment_pipeline_transitions t ON t.Id=@TransitionId
 JOIN recruitment_pipeline_stages source ON source.Id=t.FromStageId AND source.StageType='Interview'

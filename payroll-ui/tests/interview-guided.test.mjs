@@ -45,3 +45,38 @@ test('a terminal switch suppresses late focus reports when the server ends the r
   await q.flush(true, true)
   assert.deepEqual(sent, ['question-hidden'])
 })
+
+test('guided questions issue one report per away period across window blur, tab hiding and minimize', () => {
+  let focused = true, work
+  const doc = Object.assign(new EventTarget(), { hidden: false, hasFocus: () => focused })
+  const win = Object.assign(new EventTarget(), {
+    clearTimeout() { work = undefined }, setTimeout(fn) { work = fn; return 1 },
+  })
+  context.window = win
+  context.document = doc
+  const sent = []
+  const stop = context.exports.watchInterviewSwitches(kind => sent.push(kind))
+  function focus(value) {
+    focused = value
+    win.dispatchEvent(new Event(value ? 'focus' : 'blur'))
+  }
+  function hide(value) {
+    doc.hidden = value
+    doc.dispatchEvent(new Event('visibilitychange'))
+  }
+  focus(false); focus(true); work?.()
+  assert.deepEqual(sent, [])
+  focus(false); work()
+  hide(true); hide(false); focus(true)
+  assert.deepEqual(sent, ['question-window'])
+  focus(false); hide(true); work?.()
+  hide(false); focus(true)
+  assert.deepEqual(sent, ['question-window', 'question-hidden'])
+  focus(false); stop(); work?.(); hide(true)
+  assert.equal(sent.length, 2)
+  const warning = { ...server('tab-warning'), text: 'Window focus lost. Warning 1 of 3.' }
+  const state = guidedActivity([server('session-ai'), candidate('question-window'), warning])
+  assert.equal(state.focus, 'Window focus lost')
+  assert.equal(state.warningText, warning.text)
+  assert.equal(state.warnings, 1)
+})

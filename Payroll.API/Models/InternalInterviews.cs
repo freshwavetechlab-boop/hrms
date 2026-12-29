@@ -147,7 +147,7 @@ public sealed class InternalInterviewEvent
 public sealed record InterviewConsent(bool Recording, bool Transcription, string NoticeVersion, bool RoomTranscript = false);
 public sealed record InterviewEventInput(string EventKey, string Kind, string Text, long? QuestionEventId = null, long? OffsetMs = null);
 public sealed record InterviewCommand(string Action, long Revision, string? SectionSkill = null);
-public sealed record QuestionAccess(long Revision, bool Accept, bool Camera, bool Screen);
+public sealed record QuestionAccess(long Revision, bool Accept, bool Camera, bool Screen, string? DisplaySurface = null);
 public sealed record InterviewExtension(long Revision, int Minutes);
 public sealed record InterviewScheduleReset(long Revision);
 public sealed record InterviewCandidateTicket(long InterviewId, string LinkVersion, DateTime ExpiresAtUtc);

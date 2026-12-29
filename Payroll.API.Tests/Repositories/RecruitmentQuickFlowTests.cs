@@ -1,3 +1,6 @@
+using Dapper;
+using Microsoft.Extensions.Configuration;
+using MySqlConnector;
 using Payroll.API.Models;
 using Payroll.API.Repositories;
 using Payroll.API.Services;
@@ -106,6 +109,138 @@ public sealed class RecruitmentQuickFlowTests
     {
         Assert.Equal(allowed, RecruitmentQuickPipelinePolicy.ManualReview(true, target));
         Assert.False(RecruitmentQuickPipelinePolicy.ManualReview(false, target));
+    }
+
+    [Theory]
+    [InlineData("Scheduled", "Pending", true, true)]
+    [InlineData("Rescheduled", "Pending", true, true)]
+    [InlineData("Scheduled", "Pending", false, false)]
+    [InlineData("Completed", "Rejected", true, true)]
+    [InlineData("Completed", "Rejected", false, true)]
+    [InlineData("Completed", "Selected", true, false)]
+    [InlineData("Completed", "On Hold", true, false)]
+    public void Panel_feedback_waits_for_a_decision_and_final_rejection_blocks_the_next_round(
+        string status, string result, bool feedback, bool blocked)
+    {
+        var item = new RecruitmentInterview { Id = 22, Status = status, Result = result, RoomClosed = true, HasPanelFeedback = feedback };
+        var context = new RecruitmentInterviewSchedulingContext();
+        RecruitmentTalentRepository.FillQuickSchedule(context, [
+            new() { Id = 10, Status = "Completed", Result = "Selected" },
+            item, new() { Id = 23, Status = "Cancelled" }
+        ]);
+        Assert.Equal(blocked, context.SchedulingMessage.Length > 0);
+        Assert.Equal(blocked, RecruitmentTalentRepository.RoundBlock(item).Length > 0);
+    }
+
+    [LocalInterviewDatabaseFact]
+    public async Task Interview_cards_page_by_application_and_keep_only_visible_rounds()
+    {
+        var config = new MySqlConnectionStringBuilder(Environment.GetEnvironmentVariable("HRMS_INTERNAL_INTERVIEW_TEST_CONNECTION")!);
+        Assert.Contains(config.Server, new[] { "localhost", "127.0.0.1", "::1" });
+        config.Database = "";
+        await using var db = new MySqlConnection(config.ConnectionString);
+        await db.OpenAsync();
+        config.Database = "hrms_interview_cards_" + Guid.NewGuid().ToString("N");
+        await db.ExecuteAsync("CREATE DATABASE " + config.Database + " CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci");
+        try
+        {
+            await db.ChangeDatabaseAsync(config.Database);
+            await db.ExecuteAsync("""
+                CREATE TABLE recruitment_candidate_applications (Id BIGINT, CandidateId BIGINT, PositionId BIGINT, ClientId INT, CurrentStage VARCHAR(30), CurrentPipelineStageInstanceId BIGINT);
+                CREATE TABLE recruitment_application_pipeline_instances (Id BIGINT, ApplicationId BIGINT, PipelineVersionId BIGINT, CurrentStageInstanceId BIGINT);
+                CREATE TABLE recruitment_application_stage_instances (Id BIGINT, PipelineStageId BIGINT);
+                CREATE TABLE recruitment_pipeline_stages (Id BIGINT, StageCode VARCHAR(40), StageName VARCHAR(40), StageType VARCHAR(40), PipelineVersionId BIGINT, IsActive BOOLEAN);
+                CREATE TABLE recruitment_interviews (Id BIGINT, ApplicationId BIGINT, PipelineStageInstanceId BIGINT, Mode VARCHAR(30), Status VARCHAR(30), Result VARCHAR(30), RoundCode VARCHAR(30),
+                    ScheduledStart DATETIME, IsStandalone BOOLEAN DEFAULT FALSE, DecisionApproverUserId INT, CreatedByUserId INT DEFAULT 1, RoundConfigurationId BIGINT, DirectName VARCHAR(40), DirectEmail VARCHAR(40), DirectClientId INT);
+                CREATE TABLE modulesettings (client_id INT, ModuleCode VARCHAR(120), IsEnabled BOOLEAN, SettingsJson JSON);
+                CREATE TABLE recruitment_interview_stage_configurations (Id BIGINT, DefaultDurationMinutes INT, MinimumPanelCount INT, MinimumPassingScore INT,
+                    FeedbackRequired BOOLEAN, ScoreInputMode VARCHAR(30), PanelAggregationMethod VARCHAR(30), CalendarEnabled BOOLEAN, AllowReschedule BOOLEAN);
+                CREATE TABLE recruitment_candidates (Id BIGINT, FirstName VARCHAR(50), LastName VARCHAR(50), Email VARCHAR(50));
+                CREATE TABLE recruitment_open_positions (Id BIGINT, JobLocation VARCHAR(40), PositionTitle VARCHAR(50));
+                CREATE TABLE recruitment_interview_panel_members (Id BIGINT, InterviewId BIGINT, PanelUserId INT);
+                CREATE TABLE recruitment_interview_feedback (InterviewId BIGINT, PanelUserId INT);
+                CREATE TABLE authusers (Id INT, DisplayName VARCHAR(50), Email VARCHAR(50));
+                INSERT INTO recruitment_candidate_applications VALUES (1,99,11,4,'Interview',71),(2,99,12,4,'Proposed',72),(3,100,13,9,'Interview',73);
+                INSERT INTO recruitment_application_pipeline_instances VALUES(91,1,1,71),(92,2,1,72);
+                INSERT INTO recruitment_application_stage_instances VALUES(71,1),(72,2);
+                INSERT INTO recruitment_pipeline_stages VALUES(1,'ROUND','Review','Interview',1,1),(2,'OFFER','Proposed','Offer',1,1);
+                INSERT INTO modulesettings VALUES (4,@Key,TRUE,'{"Rounds":[{"Name":"First"},{"Name":"Second"},{"Name":"Last"}]}');
+                INSERT INTO recruitment_interviews (Id,ApplicationId,PipelineStageInstanceId,Mode,Status,Result,RoundCode,ScheduledStart) VALUES
+                    (1,1,71,'Phone','Completed','Selected','First','2026-01-01'),(2,2,72,'Phone','Completed','Selected','Other','2026-01-02'),
+                    (3,1,71,'Phone','Scheduled','Pending','Second','2026-01-03'),(4,3,73,'Phone','Scheduled','Pending','First','2026-01-04'),
+                    (5,1,71,'TestMeeting','Scheduled','Pending','Hidden','2026-01-05');
+                INSERT INTO recruitment_interview_panel_members VALUES(11,1,7),(12,3,8);
+                INSERT INTO authusers VALUES (7,'Old panel',''),(8,'New panel','');
+                """, new { Key = RecruitmentInterviewRounds.Key(4, 11, "ROUND") });
+            var settings = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?> { ["ConnectionStrings:Default"] = config.ConnectionString }).Build();
+            var repo = new RecruitmentTalentRepository(settings, null!, null!, null!, null!, null!, null!, null!, null!, null!, null!, null!);
+            var hr = new AuthUser { Id = 1, ClientId = 4, IsActive = true, Permissions = ["recruitment.interview.schedule"] };
+            var first = await repo.GetInterviewsPageAsync(hr, 4, 1, 1, null, null, default, true);
+            Assert.Equal(2, first.Total);
+            Assert.Equal(new long[] { 3, 1 }, first.Rows.Select(r => r.Id));
+            Assert.All(first.Rows, r => { Assert.Equal(3, r.PlannedRoundCount); Assert.False(r.ReachedOffer); });
+            var second = await repo.GetInterviewsPageAsync(hr, 4, 2, 1, null, null, default, true);
+            Assert.True(Assert.Single(second.Rows).ReachedOffer);
+            var match = await repo.GetInterviewsPageAsync(hr, 4, 1, 1, "Old panel", "Completed", default, true);
+            Assert.Equal(1, match.Total);
+            Assert.Equal(2, match.Rows.Count);
+            var panel = new AuthUser { Id = 7, IsActive = true, ClientId = 4, Permissions = ["recruitment.interview.panel"] };
+            Assert.Equal(1, Assert.Single((await repo.GetInterviewsPageAsync(panel, 4, 1, 5, null, null, default, true)).Rows).Id);
+            Assert.Equal(3, (await repo.GetInterviewsPageAsync(hr, 4, 1, 1, null, null, default)).Total);
+            await db.ExecuteAsync("""
+                INSERT INTO recruitment_interviews (Id,ApplicationId,Mode,Status,IsStandalone,DirectClientId,ScheduledStart) VALUES
+                (6,0,'Phone','Scheduled',TRUE,4,'2026-01-06'),(7,0,'Phone','Scheduled',TRUE,4,'2026-01-07')
+                """);
+            Assert.Equal(4, (await repo.GetInterviewsPageAsync(hr, 4, 1, 5, null, null, default, true)).Total);
+        }
+        finally { await db.ExecuteAsync("DROP DATABASE " + config.Database); }
+    }
+
+    [LocalInterviewDatabaseFact]
+    public async Task Offer_requires_the_latest_passing_decision_for_this_application_and_stage()
+    {
+        var config = new MySqlConnectionStringBuilder(Environment.GetEnvironmentVariable("HRMS_INTERNAL_INTERVIEW_TEST_CONNECTION")!);
+        Assert.Contains(config.Server, new[] { "localhost", "127.0.0.1", "::1" });
+        config.Database = "";
+        await using var db = new MySqlConnection(config.ConnectionString);
+        await db.OpenAsync();
+        var name = "hrms_round_decision_test_" + Guid.NewGuid().ToString("N");
+        await db.ExecuteAsync("CREATE DATABASE " + name + " CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci");
+        try
+        {
+            await db.ChangeDatabaseAsync(name);
+            await db.ExecuteAsync("""
+                CREATE TABLE recruitment_candidate_applications (Id BIGINT, CandidateId BIGINT, PositionId BIGINT, ClientId INT);
+                CREATE TABLE recruitment_application_pipeline_instances (Id BIGINT, ApplicationId BIGINT, PipelineVersionId BIGINT, CurrentStageInstanceId BIGINT);
+                CREATE TABLE recruitment_application_stage_instances (Id BIGINT, ApplicationPipelineInstanceId BIGINT, Status VARCHAR(20), PipelineStageId BIGINT);
+                CREATE TABLE recruitment_pipeline_stages (Id BIGINT, StageCode VARCHAR(40), StageType VARCHAR(40), PipelineVersionId BIGINT, CardScope VARCHAR(20), IsActive BOOLEAN);
+                CREATE TABLE recruitment_pipeline_transitions (Id BIGINT, FromStageId BIGINT, ToStageId BIGINT, PipelineVersionId BIGINT, IsActive BOOLEAN);
+                CREATE TABLE recruitment_interviews (Id BIGINT, ApplicationId BIGINT, PipelineStageInstanceId BIGINT, Mode VARCHAR(30), Status VARCHAR(30), Result VARCHAR(30), RoundCode VARCHAR(30));
+                CREATE TABLE modulesettings (client_id INT, ModuleCode VARCHAR(120), IsEnabled BOOLEAN, SettingsJson JSON);
+                INSERT INTO recruitment_candidate_applications VALUES (1,99,11,4),(2,99,12,4);
+                INSERT INTO recruitment_application_pipeline_instances VALUES(91,1,1,71),(92,2,1,72);
+                INSERT INTO recruitment_application_stage_instances VALUES(71,91,'Active',1),(72,92,'Active',1);
+                INSERT INTO recruitment_pipeline_stages VALUES(1,'ROUND','Interview',1,'Application',1),(2,'OFFER','Offer',1,'Application',1),(3,'NO','Rejected',1,'Application',1);
+                INSERT INTO recruitment_pipeline_transitions VALUES(1,1,2,1,1),(2,1,3,1,1);
+                INSERT INTO recruitment_interviews VALUES(1,1,71,'Virtual','Completed','Selected','First'),(2,1,71,'Virtual','Scheduled','Pending','Second');
+                """);
+            Task<bool> Available(int application, string target = "Offer") => db.ExecuteScalarAsync<bool>(
+                "SELECT EXISTS(SELECT 1 " + RecruitmentPipelineRepository.ActiveApplicationTransitionsSql +
+                " WHERE a.Id=@application AND n.StageType=@target)", new { application, target });
+            Assert.False(await Available(1));
+            Assert.True(await Available(1, "Rejected"));
+            Assert.False(await Available(2));
+            await db.ExecuteAsync("UPDATE recruitment_interviews SET Status='Completed',Result='Rejected' WHERE Id=2");
+            Assert.False(await Available(1));
+            await db.ExecuteAsync("UPDATE recruitment_interviews SET Result='Selected' WHERE Id=2");
+            Assert.True(await Available(1));
+            Assert.False(await Available(2));
+            await db.ExecuteAsync("UPDATE recruitment_interviews SET PipelineStageInstanceId=68 WHERE Id=2");
+            Assert.False(await Available(1));
+            await db.ExecuteAsync("UPDATE recruitment_pipeline_stages SET StageType='Shortlisted' WHERE Id=1");
+            Assert.True(await Available(2)); // Existing deliberate skip path.
+        }
+        finally { await db.ExecuteAsync("DROP DATABASE " + name); }
     }
 
     [Fact]

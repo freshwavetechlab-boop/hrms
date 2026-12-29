@@ -218,7 +218,7 @@ export class FrevMeetMedia {
   }
 
   get displaySurface() { return this.camera.displaySurface }
-  async start(source: VideoSource, preferMonitor = false) { await this.camera.start(source, this.devices.cameraId, preferMonitor) }
+  async start(source: VideoSource, requireMonitor = false) { await this.camera.start(source, this.devices.cameraId, requireMonitor) }
   stop(source: VideoSource) { this.camera.stop(source) }
 
   roster(peers: Peer[]) {

@@ -27,6 +27,17 @@ internal static class RecruitmentInterviewRounds
     internal static string SettingsKeySql(string application, string stage) =>
         $"CONCAT('recruitment_rounds:',{application}.ClientId,':',{application}.PositionId,':',LEFT(SHA2(UPPER({stage}.StageCode),256),16))";
 
+    // Shared by the action list, transition commit and direct draft creation.
+    // A deliberate skip from an earlier stage remains available before the first interview.
+    // A linked direct interview may not have a stage instance.
+    internal static string OfferAllowed(string sourceType, string visit) => $@"(
+ COALESCE((SELECT lastRound.Status='Completed' AND lastRound.Result='Selected'
+     AND ({sourceType}<>'Interview' OR lastRound.PipelineStageInstanceId IS NULL OR lastRound.PipelineStageInstanceId={visit})
+   FROM recruitment_interviews lastRound
+   WHERE lastRound.ApplicationId=a.Id AND lastRound.Mode<>'TestMeeting' AND lastRound.Status<>'Cancelled'
+   ORDER BY lastRound.Id DESC LIMIT 1), {sourceType}<>'Interview')
+ AND ({sourceType}<>'Interview' OR {CompleteFor("a",visit)}))";
+
     // A previous round or previous visit to this stage cannot satisfy the current visit.
     // No settings row means the existing single-interview behavior remains in force.
     internal static string CompleteFor(string application, string? stageInstance = null) => $@"NOT EXISTS(

@@ -64,3 +64,17 @@ test('internal-stage link is omitted and MoM navigation reuses signing workspace
   assert.match(editor, /recordingDecision \|\|/)
   assert.match(editor, /interview.result === 'Pending' \? 'Selected' : interview.result/)
 })
+
+test('an application needs a passing decision for Next round, irrespective of the score', () => {
+  const { interviewRoundAction, candidateRoundAction } = context.exports
+  const row = { applicationId: 5, roomClosed: true, status: 'Scheduled', result: 'Pending', canPlanAnotherRound: true }
+  assert.equal(interviewRoundAction(row), 'Schedule again')
+  assert.equal(interviewRoundAction({ ...row, overallScore: 10, submittedPanelUserIds: [1] }), '')
+  assert.equal(interviewRoundAction({ ...row, status: 'Completed', result: 'Rejected' }), '')
+  const selected = { ...row, status: 'Completed', result: 'Selected' }
+  assert.equal(interviewRoundAction(selected), 'Next round')
+  assert.equal(interviewRoundAction({ ...selected, canPlanAnotherRound: false }), '')
+  assert.equal(candidateRoundAction({ id: 5, hasPriorInterview: true, interviewDecisionPending: true }), '')
+  assert.equal(candidateRoundAction({ id: 5, hasPriorInterview: true, latestInterviewResult: 'Rejected' }), '')
+  assert.equal(candidateRoundAction({ id: 6, hasPriorInterview: false }), 'Plan interview')
+})
