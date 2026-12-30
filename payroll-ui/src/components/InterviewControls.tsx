@@ -1,6 +1,7 @@
 import { createContext, useContext, type ReactNode } from 'react'
 import { participantLabel } from '../services/interviewCall'
 import { WorkspaceIcon } from '../theme/WorkspaceTheme'
+import './VoiceRipples.css'
 
 export function VoiceRipples() {
   return <span className="iv-voice-ripples" aria-hidden="true"><i/><i/><i/><i/><i/><i/></span>
