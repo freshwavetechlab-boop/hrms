@@ -256,7 +256,7 @@ public static class SelectedClientOwnershipCatalog
             "/api/notifications/imap", "/api/notifications/smtp", "/api/notifications/test", "/api/notifications/templates", "/api/notifications/rules",
             "/api/frevopilot/analytics", "/api/recruitment/talent-pool", "/api/recruitment/seed-pack", "/api/excel-payslips", "/api/excel-payroll-setup"];
         if (denied.Any(prefix => Under(path, prefix))) return false;
-        if (path == "/api/agentic/suggestions") return HttpMethods.IsPost(method);
+        if (path is "/api/agentic/suggestions" or "/api/agentic/transcribe") return HttpMethods.IsPost(method);
         if (path.Contains("/global-talent-pool", StringComparison.Ordinal)) return false;
         if (HasUnmappedRouteIdentity(path)) return false;
         if (Under(path, "/api/payslip-designs"))

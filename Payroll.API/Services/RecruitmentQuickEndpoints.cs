@@ -9,6 +9,8 @@ public static class RecruitmentQuickEndpoints
     public static void MapQuickRecruitment(this WebApplication app, Func<HttpContext, AuthUser> currentUser)
     {
         var quick = app.MapGroup("/api/recruitment/quick/roles");
+        quick.MapPost("/skill-options", (int clientId, QuickRoleSkills request, RecruitmentQuickRepository recruitment, HttpContext context) =>
+            RunAsync(() => recruitment.SkillOptionsAsync(clientId, request, currentUser(context), context.RequestAborted)));
         quick.MapPost("/suggest", (int clientId, QuickRolePrompt request, RecruitmentAiScoringService ai, HttpContext context) =>
             RunAsync(() => RecruitmentQuickRepository.SuggestRoleAsync(clientId, request, currentUser(context), ai, context.RequestAborted)));
         quick.MapPost("/guided", (int clientId, GuidedQuickRole request, RecruitmentQuickRepository recruitment, HttpContext context) =>

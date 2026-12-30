@@ -86,11 +86,11 @@ public sealed class InternalInterviewSpeechService(IConfiguration configuration,
             var key = $"{interviewId}:{operation}";
             rateWindows.TryGetValue<(DateTime Start, int Count)>(key, out var window);
             if (window.Start < DateTime.UtcNow.AddMinutes(-1)) window = (DateTime.UtcNow, 0);
-            Require(window.Count < 8, "Speech request limit reached for this interview. Wait a minute and retry.", 429);
+            Require(window.Count < 8, "Speech request limit reached. Wait a minute and retry.", 429);
             rateWindows.Set(key, (window.Start, window.Count + 1), new MemoryCacheEntryOptions { Size = 1, AbsoluteExpirationRelativeToNow = TimeSpan.FromMinutes(2) });
         }
         Require(await admission.WaitAsync(TimeSpan.FromSeconds(1), ct), "Local speech is busy. Retry shortly or type your answer.", 429);
-        using var observation = monitor.Observe("internal-interview");
+        using var observation = interviewId > 0 ? monitor.Observe("internal-interview") : null;
         try
         {
             using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct); timeout.CancelAfter(TimeSpan.FromSeconds(90));
@@ -100,7 +100,8 @@ public sealed class InternalInterviewSpeechService(IConfiguration configuration,
             Require(response.IsSuccessStatusCode, $"Local speech returned HTTP {(int)response.StatusCode}. No transcript was saved; retry or enter a typed answer.", 502);
             var bytes = await ReadBoundedAsync(await response.Content.ReadAsStreamAsync(timeout.Token), operation == "synthesize" ? MaxAudioBytes : 65536, timeout.Token);
             if (operation == "synthesize") Require(bytes.Length >= 12 && bytes.AsSpan(0, 4).SequenceEqual("RIFF"u8) && bytes.AsSpan(8, 4).SequenceEqual("WAVE"u8), "The local voice service returned invalid audio.", 502);
-            observation.Succeeded = true; return bytes;
+            if (observation != null) observation.Succeeded = true;
+            return bytes;
         }
         catch (OperationCanceledException) when (!ct.IsCancellationRequested) { throw new InternalInterviewException(504, "Local speech timed out. No answer was submitted; you can retry or type it."); }
         catch (HttpRequestException) { throw new InternalInterviewException(502, "The local speech service is unreachable. You can still type your answer."); }

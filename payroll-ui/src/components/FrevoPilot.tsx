@@ -1,3 +1,4 @@
+import FrevoPilotMic from './FrevoPilotMic'
 import { clientChoice, clientSelectProps } from './ClientOption'
 import { useEffect, useState } from 'react'
 import { Alert, Button, Collapse, Drawer, Empty, Input, Progress, Select, Space, Switch, Table, Tag } from 'antd'
@@ -120,7 +121,10 @@ export default function FrevoPilot() {
         <div className="pilot-composer">
           <Select aria-label="FrevoPilot client scope" placeholder="All clients" allowClear value={clientId} onChange={setClientId} {...clientSelectProps(clients)} disabled={processing} />
           <Input.TextArea aria-label="FrevoPilot question" placeholder="For example: RRU active employee headcount by gender" value={question} maxLength={2000} autoSize={{ minRows: 2, maxRows: 5 }} onChange={event => setQuestion(event.target.value)} onPressEnter={event => { if (event.ctrlKey || event.metaKey) void ask() }} />
-          <Button aria-label="Ask FrevoPilot" type="primary" icon={<SendOutlined />} loading={processing} disabled={!enabled || question.trim().length < 4} onClick={() => void ask()}>Ask FrevoPilot</Button>
+          <Space wrap>
+            {open && <FrevoPilotMic purpose="analytics" key={clientId || 0} value={question} onChange={setQuestion} disabled={processing} />}
+            <Button aria-label="Ask FrevoPilot" type="primary" icon={<SendOutlined />} loading={processing} disabled={!enabled || question.trim().length < 4} onClick={() => void ask()}>Ask FrevoPilot</Button>
+          </Space>
         </div>
         {!run && <Space wrap>{samples.map(sample => <Button key={sample} onClick={() => setQuestion(sample)}>{sample}</Button>)}</Space>}
         {!enabled && !error && <Alert type="warning" message="FrevoPilot is disabled on this API." />}

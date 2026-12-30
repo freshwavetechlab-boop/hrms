@@ -35,7 +35,9 @@ public sealed partial class RecruitmentAiScoringService
                 if (!localOnly) attempt.CancelAfter(TimeSpan.FromSeconds(12));
                 try
                 {
-                    var sent = await SendProviderAsync(model, key, prompt, instruction, 2200, null, "", attempt.Token);
+                    var sent = localOnly && LocalLlmProtocol.IsLocal(model.ProviderCode)
+                        ? await SendLocalWithQueueAsync(model, key, prompt, instruction, null, attempt.Token, queueSeconds: 3)
+                        : await SendProviderAsync(model, key, prompt, instruction, 2200, null, "", attempt.Token);
                     if (ProviderRequestWasSent(sent.Status))
                         await RecordProviderUsageAsync(model, sent.Body, sent.Success, true,
                             sent.Success ? "" : "Agentic setup suggestions unavailable.", ct);

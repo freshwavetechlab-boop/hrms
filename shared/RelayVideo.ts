@@ -16,7 +16,7 @@ const profiles = {
 }
 const sources: readonly VideoSource[] = ['camera', 'screen']
 
-type Capture = { stream: MediaStream; player: HTMLVideoElement; encoder: VideoEncoder; timer: number }
+type Capture = { stream: MediaStream; player: HTMLVideoElement; encoder: VideoEncoder; timer: number; restart: () => void }
 type RemoteTrack = { decoder: VideoDecoder; needsKey: boolean; visible: boolean }
 type RelayVideoOptions = {
   canSend: () => boolean
@@ -107,6 +107,19 @@ export class RelayVideo {
     return this.captures.get('screen')?.stream.getVideoTracks()[0]?.getSettings().displaySurface
   }
 
+  // A new FrevDesk socket has no registered sources. Keep already-approved live
+  // tracks during a short outage and register them before sending any VP8 data.
+  peerChanged(available: boolean) {
+    for (const source of sources) {
+      if (!available) { this.clearRemote(source); continue }
+      const capture = this.captures.get(source)
+      if (!capture) continue
+      const track = capture.stream.getVideoTracks()[0]
+      if (!track || track.readyState !== 'live') { this.stop(source); continue }
+      if (this.options.send(JSON.stringify({ type: 'video-state', source, active: true }))) capture.restart()
+    }
+  }
+
   async start(source: VideoSource, cameraId?: string, requireMonitor = false) {
     if (!this.options.canSend() || this.captures.has(source) || this.requests.has(source)) return
     const request = new AbortController()
@@ -155,10 +168,11 @@ export class RelayVideo {
 
       const capturePlayer = player
       let lastKey = -Infinity
+      let validFrom = -Infinity
       const config = () => ({ codec: 'vp8', width, height, framerate: profile.fps, bitrate: profile.bitrate, latencyMode: 'realtime' as const })
       const videoEncoder = new VideoEncoder({
         output: (encoded) => {
-          if (this.captures.get(source)?.encoder !== videoEncoder) return
+          if (this.captures.get(source)?.encoder !== videoEncoder || encoded.timestamp < validFrom) return
           // A dense desktop can exceed the relay limit on every VP8 key frame.
           // Discard queued deltas and start a smaller stream within the same capture.
           if (encoded.type === 'key' && encoded.byteLength > maxVideoBytes) {
@@ -201,7 +215,10 @@ export class RelayVideo {
           this.options.onFailure(source)
         }
       }, 1000 / profile.fps)
-      this.captures.set(source, { stream, player, encoder, timer })
+      this.captures.set(source, { stream, player, encoder, timer, restart: () => {
+        validFrom = Math.round(performance.now() * 1000)
+        lastKey = -Infinity
+      } })
       this.options.onLocal(source, 'active')
     } catch (error) {
       if (!request.signal.aborted) throw error

@@ -163,7 +163,8 @@ ORDER BY (Status='Published') DESC,(Status='Draft') DESC,Id DESC LIMIT 1", new {
         var (locationId, location) = window is null ? await ResolveWorkLocationAsync(db, role, user) : await ResolveBulkWorkLocationAsync(db, role, window, user);
         var workOrderId = await ResolveWorkOrderAsync(db, role, clientName, user);
         var skills = CleanList(role.Skills);
-        var preferred = CleanList(role.PreferredSkills).Concat(await SuggestedSkillsAsync(db, role.ClientId, role.Title, role.Description))
+        var inferred = role.SkillsReviewed ? Array.Empty<string>() : await SuggestedSkillsAsync(db, role.ClientId, role.Title, role.Description);
+        var preferred = CleanList(role.PreferredSkills).Concat(inferred)
             .Except(skills, StringComparer.OrdinalIgnoreCase).Take(30).ToArray();
         return new()
         {
@@ -266,7 +267,7 @@ WHERE ClientId=@ClientId AND ((@WorkOrderId IS NULL AND WorkOrderNumber=@Number)
         if (saved is null) throw new InvalidOperationException(error);
     }
 
-    private static void RequireAccess(int clientId, AuthUser user)
+    internal static void RequireAccess(int clientId, AuthUser user)
     {
         if (clientId <= 0 || user.Id <= 0 || !user.IsActive || user.MustChangePassword || !RecruitmentPermissions.CanCreateRequisitions(user)
             || !SelectedClientAccess.Allows(user, clientId) || user.ClientId.HasValue && user.ClientId != clientId)

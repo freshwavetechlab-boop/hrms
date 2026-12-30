@@ -1,11 +1,29 @@
 using System.Text.Json;
 using Payroll.API.Models;
 using Payroll.API.Repositories;
+using Payroll.API.Services;
 
 namespace Payroll.API.Tests.Repositories;
 
 public sealed class QuickRoleGuideTests
 {
+    [Fact]
+    public void DictationIsAuthenticatedAndHiringScoped()
+    {
+        var actor = new AuthUser { Id = 18, ClientId = 51, IsActive = true, Permissions = ["recruitment.rfr.create"] };
+        Assert.True(AgenticEndpoints.CanDictate(actor, "hiring", 51));
+        Assert.False(AgenticEndpoints.CanDictate(actor, "hiring", 52));
+        Assert.False(AgenticEndpoints.CanDictate(actor, "hiring", null));
+        Assert.False(AgenticEndpoints.CanDictate(actor, "analytics", null));
+        Assert.False(AgenticEndpoints.CanDictate(actor, "unknown", null));
+        actor.MustChangePassword = true;
+        Assert.False(AgenticEndpoints.CanDictate(actor, "hiring", 51));
+        actor.MustChangePassword = false;
+        actor.Permissions.Clear();
+        Assert.False(AgenticEndpoints.CanDictate(actor, "assistant", null));
+        Assert.False(AgenticEndpoints.CanDictate(actor, "hiring", 51));
+    }
+
     [Fact]
     public void OnlyEditableFieldsCanComeFromTheLocalModel()
     {
@@ -29,15 +47,72 @@ public sealed class QuickRoleGuideTests
 
     [Theory]
     [InlineData("Budget ₹8–12 LPA", "8-12 LPA", "8-12 LPA")]
-    [InlineData("12 LPA", "12", null)]
+    [InlineData("12 LPA", "12", "12 LPA")]
     [InlineData("INR 45000 per month", "45000", null)]
-    [InlineData("Budget 18 LPA", "8 LPA", null)]
+    [InlineData("Budget 18 LPA", "8 LPA", "18 LPA")]
+    [InlineData("Test QA Analyst, QA department, Noida. 1 opening, 2–4 years, INR 500000 to 700000 per year.", "", "500000-700000")]
+    [InlineData("5 लाख से 7 लाख सालाना", "", "5-7 LPA")]
+    [InlineData("₹5.5 to ₹7 lakh", "500000", "5.5-7 LPA")]
+    [InlineData("3-5 years, 2 openings, ATS 70", "3-5 LPA", null)]
+    [InlineData("INR 35000 monthly", "35000", null)]
+    [InlineData("₹9–6 LPA", "", null)]
+    [InlineData("₹5–7 LPA or ₹8–9 LPA", "", null)]
     [InlineData("INR 4,80,000 per year", "4,80,000", "4,80,000")]
     public void BudgetMustRetainAnnualUnitsAndFullAmounts(string brief, string suggestion, string? expected)
     {
         var payload = JsonSerializer.SerializeToElement(new { salaryBudget = suggestion });
         var fields = RecruitmentQuickRepository.ReadRoleSuggestion(payload, brief);
         Assert.Equal(expected, fields.GetValueOrDefault("salaryBudget"));
+    }
+
+    [Fact]
+    public void MinimalBriefUsesModelDutiesWithoutInventingExperienceOrHeadcount()
+    {
+        const string text = "Sales Executive in Noida";
+        Assert.Contains("duties", RecruitmentQuickRepository.RolePrompt(text));
+        var fields = RecruitmentQuickRepository.ReadRoleSuggestion(JsonSerializer.SerializeToElement(new {
+            title = "Sales Executive", location = "Noida",
+            duties = "Build relationships with retailers, demonstrate product benefits, maintain an accurate sales pipeline and coordinate with the team to resolve customer concerns after each sale."
+        }), text);
+        var description = Assert.IsType<string>(fields["description"]);
+        Assert.Contains("Build relationships with retailers", description);
+        Assert.True(description.Split(' ').Length >= 30);
+        Assert.DoesNotContain("experience", description);
+        Assert.False(fields.ContainsKey("experienceMin"));
+        Assert.False(fields.ContainsKey("openings"));
+    }
+
+    [Fact]
+    public void ShortBriefUsesModelDutiesAndFullSalaryFromSource()
+    {
+        const string text = "Test QA Analyst, QA department, Noida. 1 opening, 2–4 years, INR 500000 to 700000 per year.";
+        var prompt = RecruitmentQuickRepository.RolePrompt(text);
+        Assert.Contains("duties", prompt);
+        var fields = RecruitmentQuickRepository.ReadRoleSuggestion(JsonSerializer.SerializeToElement(new {
+            title = "Test QA Analyst", department = "QA", location = "Noida",
+            duties = "Test web forms, reproduce defects, clearly document the steps and verify the fixes before a new release reaches users."
+        }), text);
+        Assert.Equal(1m, fields["openings"]);
+        Assert.Equal(2m, fields["experienceMin"]);
+        Assert.Equal(4m, fields["experienceMax"]);
+        Assert.Equal("500000-700000", fields["salaryBudget"]);
+        var jd = Assert.IsType<string>(fields["description"]);
+        Assert.Contains("Test web forms", jd);
+        Assert.True(jd.Split(' ').Length >= 30);
+        Assert.DoesNotContain("500000", jd);
+    }
+
+    [Fact]
+    public void AtsCriteriaNeedEvidenceAndStayEditable()
+    {
+        var payload = JsonSerializer.SerializeToElement(new { passScore = 99, rejectScore = 0,
+            qualification = "MBA", skills = new[] { "SQL", "Java" }, preferredSkills = new[] { "Excel" } });
+        var fields = RecruitmentQuickRepository.ReadRoleSuggestion(payload, "MBA, SQL, preferred Excel. ATS shortlist 78%, reject 32%");
+        Assert.Equal(78, fields["passScore"]);
+        Assert.Equal(32, fields["rejectScore"]);
+        Assert.Equal(new[] { "SQL" }, Assert.IsType<string[]>(fields["skills"]));
+        Assert.Equal(new[] { "Excel" }, Assert.IsType<string[]>(fields["preferredSkills"]));
+        Assert.Empty(RecruitmentQuickRepository.ReadRoleSuggestion(payload, "No details"));
     }
 
     [Fact]

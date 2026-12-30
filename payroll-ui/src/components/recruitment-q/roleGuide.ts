@@ -12,6 +12,7 @@ export type RoleFields = {
   notes?: string
   qualification?: string
   skills?: string
+  preferredSkills?: string
   description: string
 }
 
@@ -41,7 +42,15 @@ export function annualBudget(input: string) {
 
 export type RolePublication = { mode: 'draft' | 'now' | 'schedule'; from?: string; until?: string }
 export type RoleSeed = { title: string; department?: string; location?: string; description?: string; experience?: string; skills?: string; qualification?: string }
-export type RoleSuggestion = Partial<Omit<RoleFields, 'skills' | 'requesterUserId' | 'workOrderId'>> & { skills?: string[] }
+export type RoleSuggestion = Partial<Omit<RoleFields, 'skills' | 'preferredSkills' | 'requesterUserId' | 'workOrderId'>> & {
+  skills?: string[]; preferredSkills?: string[]; passScore?: number; rejectScore?: number
+}
+
+export function suggestedThresholds(input: RoleSuggestion, previous: [number, number]): [number, number] | null {
+  const low = input.rejectScore ?? previous[0]
+  const high = input.passScore ?? previous[1]
+  return Number.isInteger(low) && Number.isInteger(high) && low >= 0 && low < high && high <= 100 ? [low, high] : null
+}
 
 export function roleSeedValues(seed: RoleSeed): Partial<RoleFields> {
   const [min, max = min] = experienceYears(seed.experience || '')
@@ -79,6 +88,7 @@ export function suggestedFields(draft: RoleSuggestion, edited: Set<keyof RoleFie
   const patch: Partial<RoleFields> = {
     title: draft.title, department: upperText(draft.department), location: upperText(draft.location),
     description: draft.description, openings: draft.openings, skills: draft.skills?.join(', '), qualification: draft.qualification,
+    preferredSkills: draft.preferredSkills?.join(', '),
     experienceMin: draft.experienceMin, experienceMax: draft.experienceMax, priority: draft.priority,
     salaryBudget: draft.salaryBudget && annualBudget(draft.salaryBudget) ? draft.salaryBudget : undefined,
   }
@@ -100,7 +110,7 @@ export const guideSteps = {
   skills: ['Skills', 'Which skills are required?'],
   qualification: ['Qualification', 'What qualification does this role require?'],
   notes: ['Notes', 'Any notes for the hiring team?'],
-  ats: ['ATS thresholds', 'Which scores should trigger a suggestion?'],
+  ats: ['ATS criteria', 'How should ATS assess this role?'],
   workOrderId: ['Work order', 'Which work order should we link?'],
   brief: ['FrevoPilot', 'What role do you need?'],
   review: ['Review', 'Save this request or publish the job?'],

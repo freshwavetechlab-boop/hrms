@@ -1,0 +1,25 @@
+.pilot-dictation {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-self: start;
+  gap: 3px;
+  max-width: 100%;
+  border: 1px solid #b8d6f6;
+  border-radius: 14px;
+  color: #0757a5;
+  background: linear-gradient(160deg,#fff,#e8f4ff);
+  box-shadow: 0 2px 5px #27568314;
+  padding: 3px 6px 3px 3px;
+}
+.pilot-dictation .ant-btn { min-width: 32px; height: 32px; border-radius: 11px; color: inherit; }
+.pilot-dictation .anticon { font-size: 17px; }
+.pilot-dictation select { font: inherit; font-size: 12px; font-weight: 600; border: 0; background: transparent; color: inherit; cursor: pointer; }
+.pilot-dictation small { padding: 2px 5px; overflow-wrap: anywhere; }
+.pilot-dictation small[role=alert] { color: #a82536; }
+.pilot-dictation[data-listening=true] { background: #fff1f2; color: #b52034; border-color: #f1b4bc; }
+@media (prefers-reduced-motion: no-preference) {
+  .pilot-dictation[data-listening=true] .anticon-pause-circle { animation: pilot-pulse 1.4s ease-in-out infinite; }
+}
+@keyframes pilot-pulse { 50% { transform: scale(1.15); } }
+@media (pointer: coarse) { .pilot-dictation .ant-btn { min-width: 40px; height: 40px; } }

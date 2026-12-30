@@ -22,6 +22,7 @@ public sealed class SaveRecruitmentQuickRole
     public int RejectScore { get; set; } = 30;
     public List<string> Skills { get; set; } = [];
     public List<string> PreferredSkills { get; set; } = [];
+    public bool SkillsReviewed { get; set; }
     public string EmploymentType { get; set; } = "";
     public string Qualification { get; set; } = "";
     public string Certifications { get; set; } = "";
@@ -29,7 +30,8 @@ public sealed class SaveRecruitmentQuickRole
 }
 
 public sealed record RecruitmentQuickRoleResult(RecruitmentRequisition Requisition, RecruitmentJobPosting? Job = null, string Error = "");
-public sealed record QuickRolePrompt(string Brief);
+public sealed record QuickRolePrompt(string Brief, bool AtsOnly = false, string? RoleTitle = null);
+public sealed record QuickRoleSkills(string Title, string Description);
 public sealed record QuickRolePublication(string Mode, DateOnly? From = null, DateOnly? Until = null);
 public sealed record GuidedQuickRole(SaveRecruitmentQuickRole Role, QuickRolePublication Publication);
 

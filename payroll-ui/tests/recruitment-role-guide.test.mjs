@@ -1,10 +1,18 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import {
-  annualBudget, indiaToday, missingRoleSteps, publicationReady, replacementFields, roleDescriptionFromSource, roleSeedValues, suggestedFields,
+  annualBudget, indiaToday, missingRoleSteps, publicationReady, replacementFields, roleDescriptionFromSource, roleSeedValues, suggestedFields, suggestedThresholds,
 } from '../src/components/recruitment-q/roleGuide.ts'
 
 const managers = [{ value: 12 }]
+test('ATS instructions keep the other cutoff and reject invalid ranges', () => {
+  assert.deepEqual(suggestedThresholds({ passScore: 77 }, [30, 60]), [30, 77])
+  assert.deepEqual(suggestedThresholds({ rejectScore: 0 }, [30, 60]), [0, 60])
+  assert.equal(suggestedThresholds({ passScore: 25 }, [30, 60]), null)
+  assert.equal(suggestedThresholds({ passScore: 101 }, [30, 60]), null)
+  assert.deepEqual(suggestedFields({ preferredSkills: ['Excel', 'SQL'] }, new Set()), { preferredSkills: 'Excel, SQL' })
+  assert.deepEqual(annualBudget('500000-700000'), { salaryMin: 500000, salaryMax: 700000 })
+})
 test('a job qualification can come from a saved role or brief without replacing a manual choice', () => {
   assert.equal(roleSeedValues({ title: 'Sales lead', qualification: 'MBA' }).qualification, 'MBA')
   assert.equal(suggestedFields({ qualification: 'MBA' }, new Set()).qualification, 'MBA')

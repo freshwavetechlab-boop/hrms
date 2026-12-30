@@ -187,7 +187,7 @@ public sealed class EngineRuntimeMonitor
         if (value.EndsWith("/resume") && (value.StartsWith("/api/recruitment/hiring-cases/")
             || value.StartsWith("/api/recruitment-orchestration/applications/"))) return null;
         if (mutation && (value.Contains("/resume-intake") || value.EndsWith("/resume") || value.Contains("/public/") && value.Contains("resume"))) return "resume-parser";
-        if (mutation && value.Contains("/parse-source")) return "jd-parser";
+        if (mutation && (value.Contains("/parse-source") || value.TrimEnd('/') is "/api/recruitment/quick/roles/suggest" or "/api/recruitment/quick/roles/guided")) return "jd-parser";
         if (HttpMethods.IsPost(method) && value.TrimEnd('/') == "/api/recruitment/requisitions") return "jd-parser";
         // ATS is measured at the job boundary, not at the enqueue/wait HTTP request.
         if (mutation && value.StartsWith("/api/pay-runs")) return "payroll";

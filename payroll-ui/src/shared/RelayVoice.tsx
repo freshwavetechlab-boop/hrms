@@ -48,7 +48,7 @@ export function RelayVoice({ grant, requestTicket, onEnd, onJoined, onActivity }
     const relayVideo = new RelayVideo({
       canSend: () => !ended && videoPaired && socket?.readyState === WebSocket.OPEN,
       send: (packet) => {
-        if (ended || socket?.readyState !== WebSocket.OPEN || (typeof packet !== 'string' && socket.bufferedAmount >= 1280)) return false
+        if (ended || !videoPaired || socket?.readyState !== WebSocket.OPEN || (typeof packet !== 'string' && socket.bufferedAmount >= 1280)) return false
         socket.send(packet)
         return true
       },
@@ -92,9 +92,10 @@ export function RelayVoice({ grant, requestTicket, onEnd, onJoined, onActivity }
     let timeout = window.setTimeout(() => finish('Voice relay timed out. Please try again.'), 60000)
     const peer = (connected: boolean, videoAvailable = false) => {
       paired = connected
+      const hadVideo = videoPaired
       videoPaired = connected && videoAvailable
       setCanVideo(videoPaired && canEncode)
-      if (!videoPaired) relayVideo.reset()
+      if (hadVideo !== videoPaired) relayVideo.peerChanged(videoPaired)
       if (!connected) {
         if (!joined && !recovering) { setPhase('waiting'); return }
         setPhase('reconnecting')
@@ -115,7 +116,7 @@ export function RelayVoice({ grant, requestTicket, onEnd, onJoined, onActivity }
       if (ended) return
       peer(false)
       setPhase('reconnecting')
-      retryTimer = window.setTimeout(resume, Math.min(4000, 750 * 2 ** retries++))
+      retryTimer = window.setTimeout(resume, Math.min(4000, 750 * 2 ** retries++) + Math.random() * 250)
     }
     // Only redial the disconnected socket. A healthy peer can wait in the same room.
     function resume() {
@@ -222,10 +223,17 @@ export function RelayVoice({ grant, requestTicket, onEnd, onJoined, onActivity }
       processor.onprocessorerror = () => finish('Voice processing stopped.')
       context.createMediaStreamSource(stream).connect(processor)
       processor.connect(context.destination)
+      // After a long main-thread stall, don't flush a burst of stale PCM into
+      // the relay's 20-frame limit. Preserve small scheduling jitter.
+      let nextFrame = 0
       processor.port.onmessage = ({ data }) => {
+        const now = performance.now()
+        if (nextFrame - now > 100) return
         if (paired && !ended && track.enabled && socket?.readyState === WebSocket.OPEN &&
-          socket.bufferedAmount < (videoPaired ? 66400 : 6400))
+          socket.bufferedAmount < (videoPaired ? 66400 : 6400)) {
+          nextFrame = Math.max(now, nextFrame) + 19
           socket.send(data)
+        }
       }
       await dial()
     }
@@ -236,8 +244,9 @@ export function RelayVoice({ grant, requestTicket, onEnd, onJoined, onActivity }
 
   const toggleVideo = async (source: VideoSource) => {
     const relay = pictures.current
-    if (!relay || !canVideo) return
+    if (!relay) return
     if (localVideo[source] !== 'off') { relay.stop(source); return }
+    if (!canVideo) return
     try { await relay.start(source) }
     catch (error) {
       if (pictures.current !== relay) return
@@ -259,12 +268,13 @@ export function RelayVoice({ grant, requestTicket, onEnd, onJoined, onActivity }
       setMuted(!muted)
     }}>{muted ? 'Unmute' : 'Mute mic'}</Button>
     {phase === 'connected' && !canVideo && <span>Camera and screen sharing need compatible browsers on both sides.</span>}
-    {canVideo && <div className="frev-relay-video-controls">
-      <Button icon={<VideoCameraOutlined />} onClick={() => void toggleVideo('camera')}>
+    {(canVideo || localVideo.camera !== 'off' || localVideo.screen !== 'off') && <div className="frev-relay-video-controls">
+      {!canVideo && <span>Video paused. Live sources will resume when the other person reconnects.</span>}
+      <Button disabled={!canVideo && localVideo.camera === 'off'} icon={<VideoCameraOutlined />} onClick={() => void toggleVideo('camera')}>
         {localVideo.camera === 'starting' ? 'Cancel camera' : localVideo.camera === 'active' ? 'Turn camera off' : 'Turn camera on'}
       </Button>
       {typeof navigator.mediaDevices?.getDisplayMedia === 'function' ?
-        <Button icon={<DesktopOutlined />} onClick={() => void toggleVideo('screen')}>
+        <Button disabled={!canVideo && localVideo.screen === 'off'} icon={<DesktopOutlined />} onClick={() => void toggleVideo('screen')}>
           {localVideo.screen === 'starting' ? 'Cancel sharing' : localVideo.screen === 'active' ? 'Stop sharing' : 'Share screen'}
         </Button> : <span>Use a desktop browser to share your screen.</span>}
     </div>}

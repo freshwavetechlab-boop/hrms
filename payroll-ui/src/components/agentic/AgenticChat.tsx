@@ -1,3 +1,4 @@
+import FrevoPilotMic from '../FrevoPilotMic'
 import { useEffect, useId, useRef, useState, type ReactNode } from 'react'
 import { Button, Input, Select } from 'antd'
 import { ArrowDownOutlined, CheckOutlined, ReloadOutlined, RobotOutlined, SendOutlined } from '@ant-design/icons'
@@ -140,6 +141,7 @@ export default function AgenticChat({ messages, question, busy = false, status =
           {isText ? <Input.TextArea aria-labelledby={questionLabel} aria-describedby={[question.description ? descriptionId : '', validation ? errorId : ''].filter(Boolean).join(' ') || undefined} placeholder={question.placeholder || 'Type your answer…'} autoSize={{ minRows: 1, maxRows: 4 }} value={String(value ?? '')} maxLength={maximumLength} disabled={locked} onChange={event => change(event.target.value)} onKeyDown={event => { if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) { event.preventDefault(); send() } }} />
             : choices.length > 4 ? <Select aria-labelledby={questionLabel} aria-describedby={validation ? errorId : undefined} aria-label={question.title} showSearch optionFilterProp="label" placeholder={question.placeholder || 'Search and choose an answer'} value={choices.some(choice => choice.value === value) ? value : undefined} options={choices.map(choice => ({ value: choice.value, label: choice.label, title: choice.description || choice.label }))} disabled={locked} onChange={change} onDropdownVisibleChange={setSelectOpen} onInputKeyDown={event => { if (event.key === 'Enter' && valid && !selectOpen && !event.nativeEvent.isComposing) { event.preventDefault(); send() } }} />
               : <span className="agentic-chat-answer-summary">{choices.find(choice => choice.value === value)?.label || (choices.length ? 'Choose an option above' : 'Waiting for available options…')}</span>}
+          {isText && <FrevoPilotMic key={question.id} value={String(value ?? '')} onChange={change} maxLength={maximumLength} disabled={locked} />}
           {validation && <span id={errorId} className="agentic-chat-validation" role="alert">{validation}</span>}
         </div>
         <Button className="agentic-chat-send" type="primary" htmlType="submit" icon={<SendOutlined />} disabled={!valid || locked} aria-label={question.submitLabel || 'Send answer'}>{question.submitLabel || 'Send'}</Button>

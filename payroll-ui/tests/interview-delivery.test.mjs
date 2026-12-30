@@ -11,6 +11,28 @@ vm.runInContext(ts.transpileModule(read('../src/services/interviewDelivery.ts'),
 }).outputText, context)
 const { frevoInterviewDestination, isFrevoInterview, externalInterviewDestination } = context.exports
 
+test('setup retries transient reads, stops on denial and ignores results after navigating away', async () => {
+  const page = read('../src/pages/InternalInterviewPage.tsx')
+  const helper = page.slice(page.indexOf('function loadInterviewDetails'), page.indexOf('function InterviewSessionScreen'))
+  const jobs = []
+  const load = vm.runInNewContext(ts.transpileModule(helper, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText
+    + '\nloadInterviewDetails', { AbortController, window: { setTimeout: task => jobs.push(task), clearTimeout() {} } })
+  const results = []
+  const receive = value => results.push(value)
+  let calls = 0
+  load(async () => ++calls === 1 ? { ok: false, status: 503 } : { ok: true, status: 200, data: 'setup' }, receive, receive)
+  await new Promise(resolve => setImmediate(resolve))
+  await jobs.shift()()
+  await new Promise(resolve => setImmediate(resolve))
+  assert.deepEqual(results, ['setup'])
+  load(async () => ({ ok: false, status: 403, error: 'denied' }), receive, receive)
+  const abort = load(async () => ({ ok: true, data: 'stale' }), receive, receive)
+  abort()
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(jobs.length, 0)
+  assert.deepEqual(results, ['setup', 'denied'])
+})
+
 test('each live round counts down from its own absolute deadline without going negative', () => {
   const { roomCountdown } = context.exports
   const now = Date.parse('2026-12-30T23:45:00Z')

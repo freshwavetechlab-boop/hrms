@@ -24,6 +24,7 @@ export type RecruitmentQRoleRequest = {
   rejectScore: number
   skills?: string[]
   preferredSkills?: string[]
+  skillsReviewed?: boolean
   qualification?: string
   certifications?: string
   employmentType?: string
@@ -39,8 +40,11 @@ export type RecruitmentQRoleResult = {
 const path = '/api/recruitment/quick/roles'
 const options = { toast: false, loader: false, timeoutMs: 120_000 }
 
-export const suggestRecruitmentQRole = (clientId: number, brief: string, signal: AbortSignal) =>
-  postJson(`${path}/suggest?clientId=${clientId}`, { brief }, null as RoleSuggestion | null, {
+export const getRoleSkillOptions = (clientId: number, title: string, description: string, signal: AbortSignal) =>
+  postJson(`${path}/skill-options?clientId=${clientId}`, { title, description }, [] as string[], { ...options, signal })
+
+export const suggestRecruitmentQRole = (clientId: number, brief: string, signal: AbortSignal, atsOnly = false, roleTitle?: string) =>
+  postJson(`${path}/suggest?clientId=${clientId}`, { brief, atsOnly, roleTitle }, null as RoleSuggestion | null, {
     ...options, signal, timeoutMs: 670_000, timeoutMessage: 'FrevoPilot timed out. Your brief is still here. Retry or fill the card manually.',
   })
 

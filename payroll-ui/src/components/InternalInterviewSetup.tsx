@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import type { InternalInterviewConfiguration, InternalInterviewContext, InterviewQuestion, QuestionFormat } from '../types/internalInterviews'
 import { configureInternalInterview, getInternalInterviewCapabilities, getInterviewQuestions, getStudioPlan } from '../services/internalInterviewService'
 import { belongsToJob, formatIssue, interviewLevels, issueAt, matchesFormat, questionFormats, roomConfiguration, usablePlan } from '../services/interviewStudioDraft'
@@ -12,6 +12,7 @@ type Props = {
   initial?: Partial<InternalInterviewConfiguration>
   savedRound?: InterviewQuestion[]
   bankOnly?: boolean
+  speechEnabled?: boolean
   onSaved: () => void
 }
 
@@ -20,7 +21,7 @@ export default function InternalInterviewSetup(props: Props) {
   return <RoomSetup key={[clientId, positionId, interviewId, !!props.bankOnly].join(':')} {...props} />
 }
 
-function RoomSetup({ context, onSaved, initial, savedRound, bankOnly = false }: Props) {
+function RoomSetup({ context, onSaved, initial, savedRound, bankOnly = false, speechEnabled }: Props) {
   const [config, setConfig] = useState<InternalInterviewConfiguration>(() => ({ mode: 'Human', language: 'en', difficulty: 'Intermediate', maxQuestions: 8, answerSeconds: 120, followUpLimit: 1, recordingEnabled: false, transcriptionEnabled: false, questionIds: [], ...initial }))
   const [questions, setQuestions] = useState<InterviewQuestion[]>([])
   const [error, setError] = useState('')
@@ -28,7 +29,8 @@ function RoomSetup({ context, onSaved, initial, savedRound, bankOnly = false }: 
   const [checking, setChecking] = useState(true)
   const [jobDefault, setJobDefault] = useState<InternalInterviewConfiguration>()
   const [notice, setNotice] = useState('')
-  const [speech, setSpeech] = useState<boolean>()
+  const [speech, setSpeech] = useState(speechEnabled)
+  const changed = useRef(false)
   const [bankOpen, setBankOpen] = useState(false)
   const [round, setRound] = useState<InterviewQuestion[]>(savedRound ?? [])
   const [roundEditor, setRoundEditor] = useState(false)
@@ -38,7 +40,7 @@ function RoomSetup({ context, onSaved, initial, savedRound, bankOnly = false }: 
   useEffect(() => {
     const request = new AbortController()
     const { signal } = request
-    if (!bankOnly) void getInternalInterviewCapabilities().then(result => {
+    if (!bankOnly && speechEnabled === undefined) void getInternalInterviewCapabilities().then(result => {
       if (!signal.aborted) setSpeech(result.speechEnabled === true)
     }).catch(() => { if (!signal.aborted) setSpeech(false) })
     void Promise.all([getInterviewQuestions(context.positionId), bankOnly ? null : getStudioPlan(context.positionId, signal)])
@@ -56,11 +58,11 @@ function RoomSetup({ context, onSaved, initial, savedRound, bankOnly = false }: 
         }
         setQuestions([...plan.questions, ...rows.filter(q => !plan.configuration!.questionIds.includes(q.id))])
         setJobDefault(plan.configuration)
-        if (!editing) setConfig(plan.configuration)
+        if (!editing && !changed.current) setConfig(plan.configuration)
       }).catch(() => { if (!signal.aborted) setNotice('Could not load the job default. Choose the settings for this room.') })
       .finally(() => { if (!signal.aborted) setChecking(false) })
     return () => request.abort()
-  }, [context.clientId, context.positionId, bankOnly, editing])
+  }, [context.clientId, context.positionId, bankOnly, editing, speechEnabled])
 
   const format = config.questionFormat ?? 'Open'
   const minimum = format === 'Mixed' ? 2 : 1
@@ -74,8 +76,11 @@ function RoomSetup({ context, onSaved, initial, savedRound, bankOnly = false }: 
   const invalid = combined.findIndex((_, i) => issueAt(combined, i))
   const problem = round.length && count > config.maxQuestions ? `Raise the maximum to ${count} or remove questions.`
     : invalid >= 0 ? `Question ${invalid + 1} · ${issueAt(combined, invalid)}` : formatIssue(format, combined, config.maxQuestions)
-  const ready = !assisted || (count > 0 && !problem)
-  const change = (values: Partial<InternalInterviewConfiguration>) => setConfig(old => ({ ...old, ...values }))
+  const ready = !checking && (!assisted || (count > 0 && !problem))
+  const change = (values: Partial<InternalInterviewConfiguration>) => {
+    changed.current = true
+    setConfig(old => ({ ...old, ...values }))
+  }
   const mergeQuestions = (rows: InterviewQuestion[]) => {
     setQuestions(old => [...rows, ...old.filter(q => !rows.some(row => row.id === q.id))])
     if (rows.some(q => jobDefault?.questionIds.includes(q.id))) {
@@ -93,7 +98,7 @@ function RoomSetup({ context, onSaved, initial, savedRound, bankOnly = false }: 
     } catch { setError('Could not save this room. Try again.') }
     finally { setSaving(false) }
   }
-  if (checking) return <div className="ir-heading" role="status"><WorkspaceIcon icon="calendarCheck" />Loading room settings…</div>
+  if (checking && (bankOnly || editing)) return <div className="ir-heading" role="status"><WorkspaceIcon icon="calendarCheck" />Loading room settings…</div>
 
   if (roundOpen) return <div className="ir-setup">
     <InterviewRoundQuestions context={context} config={config} bank={core} initial={round} autoGenerate={!round.length}
@@ -122,7 +127,8 @@ function RoomSetup({ context, onSaved, initial, savedRound, bankOnly = false }: 
         <label><span><WorkspaceIcon icon="contactMessage" />Language</span>
           <select disabled={assisted && round.length > 0} value={config.language} onChange={e => change({ language: e.target.value })}><option value="en">English</option><option value="hi">Hindi</option></select>
         </label>
-        {assisted && <>
+        {checking && <div className="ir-wide ir-note" role="status">Loading job questions and defaults…</div>}
+        {assisted && !checking && <>
           <div className="ir-wide ir-note">
             <strong>{context.positionTitle} · {context.roundCode}</strong>
             {config.mode === 'AI' ? 'The host can start FrevoPilot questions after the candidate connects.' : 'The panel starts the interview and can hand control to FrevoPilot.'}
@@ -162,7 +168,7 @@ function RoomSetup({ context, onSaved, initial, savedRound, bankOnly = false }: 
         </details>
       </fieldset>
     </form>}
-    {(bankOnly || (assisted && !round.length)) && <>
+    {!checking && (bankOnly || (assisted && !round.length)) && <>
       {notice && <div className="ir-note" role="status">{notice}</div>}
       {!bankOpen ? <div className="ir-choice">
         <div className="ir-heading"><WorkspaceIcon icon="tasks" /><div><strong>Prepare the job question bank?</strong>

@@ -20,12 +20,12 @@ function harness({ stall = false, display, onCamera } = {}) {
     readyState: 2, videoWidth: 2, videoHeight: 2,
     play: () => stall ? new Promise(() => {}) : Promise.resolve(),
   })
-  const formats = []
+  const formats = [], sent = []
   let output
   const states = {}
   const exports = {}
   runInNewContext(outputText, {
-    exports, AbortController,
+    exports, AbortController, performance,
     navigator: { mediaDevices: { getUserMedia: async options => { onCamera?.(options); return stream }, getDisplayMedia: display } },
     document: { createElement: tag => tag === 'video' ? player : { getContext: () => ({}) } },
     window: { clearTimeout, setTimeout, setInterval: () => 1, clearInterval: () => {} },
@@ -37,11 +37,37 @@ function harness({ stall = false, display, onCamera } = {}) {
     },
   })
   const video = new exports.RelayVideo({
-    canSend: () => true, send: () => true,
+    canSend: () => true, send: packet => { sent.push(packet); return true },
+    onRemote: () => {},
     onLocal: (name, state) => { states[name] = state },
   })
-  return { video, stream, player, formats, states, encode: chunk => output(chunk), ...exports }
+  return { video, stream, player, formats, states, sent, encode: chunk => output(chunk), ...exports }
 }
+
+test('FrevDesk restores active sources before frames, drops stale frames and respects Stop during recovery', async () => {
+  const screen = camera()
+  let picks = 0
+  const { video, player, stream, states, sent, encode } = harness({ display: async () => { picks++; return screen } })
+  player.videoWidth = 1280
+  player.videoHeight = 720
+  await video.start('camera')
+  await video.start('screen')
+  video.peerChanged(false)
+  assert.equal(screen.track.readyState, 'live')
+  assert.equal(states.camera, 'active')
+  video.peerChanged(true)
+  assert.equal(picks, 1)
+  assert.deepEqual(sent.slice(-2).map(p => JSON.parse(p).source), ['camera', 'screen'])
+  encode({ type: 'key', timestamp: 1, byteLength: 10, copyTo() {} })
+  assert.equal(sent.length, 4)
+  video.peerChanged(false)
+  video.stop('screen')
+  video.peerChanged(true)
+  assert.equal(JSON.parse(sent.at(-1)).source, 'camera')
+  assert.equal(screen.track.readyState, 'ended')
+  video.reset()
+  assert.equal(stream.track.readyState, 'ended')
+})
 
 test('FrevMeet honors a chosen camera and FrevDesk still uses the system default', async () => {
   for (const id of [undefined, 'second-camera']) {

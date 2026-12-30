@@ -1,3 +1,4 @@
+import FrevoPilotMic from '../FrevoPilotMic'
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { Alert, Button, Input, InputNumber, Select, Spin, Tag } from 'antd'
 import { ArrowLeftOutlined, ArrowRightOutlined, CheckOutlined, EditOutlined, RobotOutlined } from '@ant-design/icons'
@@ -92,8 +93,10 @@ function AgenticInput({ field, answer, disabled, showLabel, onChange }: { field:
           placeholder={field.placeholder} disabled={disabled} onChange={value => onChange({ value })} />
           : field.multiline ? <Input.TextArea aria-label={field.label} value={text} autoSize={{ minRows: 3, maxRows: 8 }} maxLength={field.maximumLength} placeholder={field.placeholder} disabled={disabled} onChange={event => onChange({ value: event.target.value })} />
             : <Input aria-label={field.label} value={text} maxLength={field.maximumLength} placeholder={field.placeholder} disabled={disabled} onChange={event => onChange({ value: event.target.value })} />}
+    {field.kind === 'text' && <FrevoPilotMic key={field.id} value={text} onChange={value => onChange({ value })} disabled={disabled} maxLength={field.maximumLength} />}
     {(field.kind === 'choice' || field.kind === 'search') && field.allowOther && answer.value === agenticOtherChoice
-      && <Input aria-label={`${field.label} — your answer`} value={answer.other || ''} maxLength={field.maximumLength} placeholder={field.otherPlaceholder || 'Write your answer'} disabled={disabled}
-        onChange={event => onChange({ value: agenticOtherChoice, other: event.target.value })} />}
+      && <><Input aria-label={`${field.label} — your answer`} value={answer.other || ''} maxLength={field.maximumLength} placeholder={field.otherPlaceholder || 'Write your answer'} disabled={disabled}
+        onChange={event => onChange({ value: agenticOtherChoice, other: event.target.value })} />
+        <FrevoPilotMic key={field.id} value={answer.other || ''} onChange={other => onChange({ value: agenticOtherChoice, other })} disabled={disabled} maxLength={field.maximumLength} /></>}
   </div>
 }

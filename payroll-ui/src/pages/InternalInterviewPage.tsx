@@ -19,7 +19,7 @@ import { defaultInterviewDevices } from '../services/interviewDeviceCheck'
 import InterviewParticipantHistory from '../components/InterviewParticipantHistory'
 import { interviewParticipantHistory } from '../services/interviewParticipantHistory'
 import InterviewActivity from '../components/InterviewActivity'
-import { currentCandidateLink, getInternalInterviewCapabilities, getInternalInterviewContext, InterviewSessionClient, InterviewSessionError, issueInterviewLink } from '../services/internalInterviewService'
+import { currentCandidateLink, getInternalInterviewAccess, getInternalInterviewContext, InterviewSessionClient, InterviewSessionError, issueInterviewLink } from '../services/internalInterviewService'
 import type { InternalInterviewContext, InternalInterviewEvent, InternalInterviewView, InterviewMediaGrant } from '../types/internalInterviews'
 import './InternalInterviewPage.css'
 import './InterviewWindows.css'
@@ -41,6 +41,26 @@ export default function InternalInterviewPage({ candidate = false }: { candidate
   const { id } = useParams()
   const { hash } = useLocation()
   return <WorkspaceTheme windows><InterviewSessionScreen key={`${id}:${candidate ? hash : 'panel'}`} candidate={candidate} /></WorkspaceTheme>
+}
+
+// Status, permissions and schedule details are separate requests. Retry only
+// failed reads. Never infer permissions from a timeout or a missing response.
+function loadInterviewDetails<T>(
+  read: (signal: AbortSignal) => Promise<{ ok: boolean; data: T | null; status: number; error: string }>,
+  accept: (value: T) => void, failed: (reason: string) => void,
+) {
+  const controller = new AbortController()
+  let timer: number | undefined
+  async function run(attempt: number) {
+    const result = await read(controller.signal)
+    if (controller.signal.aborted) return
+    if (result.ok && result.data != null) { accept(result.data); return }
+    if (attempt < 2 && (result.status < 400 || [404, 408, 429].includes(result.status) || result.status >= 500)) {
+      timer = window.setTimeout(() => void run(attempt + 1), result.status === 429 ? 3000 : 500 * 3 ** attempt)
+    } else failed(result.error || 'Could not load interview details.')
+  }
+  void run(0)
+  return () => { controller.abort(); window.clearTimeout(timer) }
 }
 
 function InterviewSessionScreen({ candidate }: { candidate: boolean }) {
@@ -69,7 +89,11 @@ function InterviewSessionScreen({ candidate }: { candidate: boolean }) {
   const [busy, setBusy] = useState(false)
   const actionPending = useRef(false)
   const [loaded, setLoaded] = useState(false)
-  const [canConfigure, setCanConfigure] = useState(false)
+  const [canConfigure, setCanConfigure] = useState<boolean>()
+  const [setupSpeech, setSetupSpeech] = useState<boolean>()
+  const [setupAttempt, retrySetup] = useState(0)
+  const [accessError, setAccessError] = useState('')
+  const [contextError, setContextError] = useState('')
   const [draining, setDraining] = useState(false)
   const [recordConsent, setRecordConsent] = useState(false)
   const [transcriptConsent, setTranscriptConsent] = useState(false)
@@ -151,18 +175,18 @@ function InterviewSessionScreen({ candidate }: { candidate: boolean }) {
     .filter(row => row.role === 'Guest').map(row => row.identity)).size, [events])
   useEffect(() => {
     if (candidate) return
-    let active = true
-    void getInternalInterviewContext(id).then(result => {
-      if (active && result.ok) setContext(result.data)
-      else if (active) setError(result.error || 'Interview details unavailable.')
-    })
-    return () => { active = false }
-  }, [id, candidate, finished, guestCount])
+    setContextError('')
+    return loadInterviewDetails(signal => getInternalInterviewContext(id, signal), setContext, setContextError)
+  }, [id, candidate, finished, guestCount, setupAttempt])
   useEffect(() => {
-    if (!candidate) {
-      void getInternalInterviewCapabilities().then(result => { setCanConfigure(result.canManage); if (result.enabled) setDraining(result.acceptingNewSessions === false) })
-    }
-  }, [id, candidate])
+    if (candidate) return
+    setAccessError('')
+    return loadInterviewDetails(getInternalInterviewAccess, result => {
+      setCanConfigure(result.canManage)
+      setSetupSpeech(result.speechEnabled === true)
+      if (result.enabled) setDraining(result.acceptingNewSessions === false)
+    }, setAccessError)
+  }, [id, candidate, setupAttempt])
   useEffect(() => {
     if (needsSetup && canConfigure && context && !draining) return
     const first = window.setTimeout(() => void refresh(), 0)
@@ -417,12 +441,15 @@ function InterviewSessionScreen({ candidate }: { candidate: boolean }) {
       {draining && !live && !finished && <div className="fm-alert" role="status">New interviews are paused. Contact HR to reschedule.</div>}
       {view?.mediaError && <div className="fm-alert" role="alert">{view.mediaError}</div>}
     </div>
-    {!loaded && <div className="ir-heading" role="status"><WorkspaceIcon icon="calendar" />Opening FrevMeet…</div>}
-    {needsSetup && context && !candidate && !draining && <section className="ir-room">
+    {!candidate && (contextError || (needsSetup && accessError)) && <div className="fm-alert" role="alert">{contextError || accessError}
+      <button className="fm-action" onClick={() => retrySetup(previous => previous + 1)}>Retry setup</button></div>}
+    {(!loaded || (needsSetup && !draining && !contextError && !accessError && (!context || canConfigure === undefined))) &&
+      <div className="ir-heading" role="status"><WorkspaceIcon icon="calendar" />Opening FrevMeet…</div>}
+    {needsSetup && context && canConfigure !== undefined && !candidate && !draining && <section className="ir-room">
       <div className="ir-hero"><WorkspaceIcon icon="jobBag" /><div><span>{context.roundCode} · FrevMeet</span><h1>{label}</h1>
         <p>{context.positionTitle}</p></div></div>
       <div className="ir-time"><WorkspaceIcon icon="calendar" />{when(context.scheduledStart, true)} – {when(context.scheduledEnd)} · {context.timeZoneId}</div>
-      {canConfigure ? <InternalInterviewSetup context={context} onSaved={() => { setShowTools(true); void refresh() }} />
+      {canConfigure ? <InternalInterviewSetup context={context} speechEnabled={setupSpeech} onSaved={() => { setShowTools(true); void refresh() }} />
         : <p role="status">Waiting for the organizer to set up this room.</p>}
     </section>}
     {view && <>

@@ -1,3 +1,4 @@
+import FrevoPilotMic from '../FrevoPilotMic'
 import { useEffect, useRef, useState } from 'react'
 import { Alert, Button, Input, Select } from 'antd'
 import { SendOutlined } from '@ant-design/icons'
@@ -186,6 +187,7 @@ export default function InlineRecruitmentWorkflow(props: Props) {
               : ['date', 'datetime', 'month', 'time'].includes(question.kind) ? <Input aria-label={question.title} type={question.kind === 'datetime' ? 'datetime-local' : question.kind} disabled={locked} value={typeof value === 'string' ? value : ''} onChange={event => setValue(event.target.value)} />
                 : <Input.TextArea aria-label={question.title} disabled={locked} value={typeof value === 'string' ? value : ''} maxLength={question.maxLength} autoSize={{ minRows: 1, maxRows: 5 }} onChange={event => setValue(event.target.value)} onKeyDown={event => { if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) { event.preventDefault(); if (!locked) answer(value) } }} />}
       </div>
+      {question?.kind === 'text' && <FrevoPilotMic key={question.id} clientId={props.clientId} value={typeof value === 'string' ? value : ''} onChange={setValue} maxLength={question.maxLength} disabled={locked} />}
       {question && <Button type="primary" htmlType="submit" icon={<SendOutlined />} disabled={locked || !valid}>Send</Button>}
       {question?.required === false && <Button disabled={locked} onClick={() => answer(question.kind === 'multi' || question.multiple ? [] : question.kind === 'file' || question.kind === 'number' ? null : '')}>Skip</Button>}
       <Button type="text" disabled={busy} onClick={cancel}>Pause</Button>

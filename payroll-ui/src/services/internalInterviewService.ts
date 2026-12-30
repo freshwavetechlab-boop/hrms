@@ -18,7 +18,9 @@ export const suggestStudioQuestion = (id: number, q: InterviewQuestion, signal: 
     index, earlier: rows.filter(row => row !== q).map(row => row.question) },
     null as StudioSuggestion | null, { ...quiet, signal, timeoutMs: 65000 })
 export const getInternalInterviewCapabilities = () => getJson(`${internalInterviewRoot}/capabilities`, { enabled: false, canManage: false, acceptingNewSessions: false, speechEnabled: false }, { loader: false, toast: false })
-export const getInternalInterviewContext = (id: number) => getJsonResult(`${internalInterviewRoot}/${id}/context`, null as InternalInterviewContext | null, { loader: false, toast: false })
+export const getInternalInterviewAccess = (signal: AbortSignal) =>
+  getJsonResult<Awaited<ReturnType<typeof getInternalInterviewCapabilities>> | null>(`${internalInterviewRoot}/capabilities`, null, { ...quiet, signal, timeoutMs: 8500 })
+export const getInternalInterviewContext = (id: number, signal?: AbortSignal) => getJsonResult(`${internalInterviewRoot}/${id}/context`, null as InternalInterviewContext | null, { ...quiet, signal, timeoutMs: 8500 })
 export const getInterviewQuestions = (positionId: number) => getJsonResult(`${internalInterviewRoot}/questions?positionId=${positionId}`, [] as InterviewQuestion[], { loader: false, toast: false })
 export const saveInterviewQuestion = (question: InterviewQuestion) => postJson(`${internalInterviewRoot}/questions`, question, null as InterviewQuestion | null, { loader: false })
 export const configureInternalInterview = (id: number, configuration: InternalInterviewConfiguration, roundQuestions: InterviewQuestion[] = []) =>
@@ -45,7 +47,9 @@ export class InterviewSessionClient {
       ? await apiRequest(this.root + path, { ...options, loader: false, timeoutMs: path === '/command' || path === '/extend' ? 45000 : 15000 })
       : await fetch(apiUrl(this.root + path), { ...options, keepalive, credentials: 'omit', signal: AbortSignal.timeout(15000) })
     const data = await response.json().catch(() => ({}))
-    if (!response.ok) throw new InterviewSessionError(data.error || `Interview request failed (${response.status}).`, response.status)
+    if (!response.ok) throw new InterviewSessionError(data?.error || `Interview request failed (${response.status}).`, response.status)
+    if (path === '' && (!data || typeof data.status !== 'string' || data.interviewId !== this.id))
+      throw new InterviewSessionError('Room status was incomplete. Retrying…', 502)
     return data as T
   }
   status() { return this.request<InternalInterviewView>('') }

@@ -11,13 +11,14 @@ import { useAuthSession } from '../AuthGate'
 import RecruitmentExperienceInput from '../RecruitmentExperienceInput'
 import { findRecruitmentSourceAttachment } from '../RecruitmentSourceAttachmentSetup'
 import RecruitmentQFilterLabel from './RecruitmentQFilterLabel'
-import { createRecruitmentQRole, publishRecruitmentQRole, suggestRecruitmentQRole, type RecruitmentQRoleResult } from './recruitmentQRoleService'
+import { createRecruitmentQRole, getRoleSkillOptions, publishRecruitmentQRole, suggestRecruitmentQRole, type RecruitmentQRoleResult } from './recruitmentQRoleService'
+import FrevoPilotMic from '../FrevoPilotMic'
 
 import { WorkspaceIcon } from '../../theme/WorkspaceTheme'
 import RoleGuideCard, { PublicationChoice, RoleQuestions } from './RoleGuideCard'
 import {
   annualBudget, experienceYears, guideSteps, minimumDescriptionWords, missingRoleSteps, publicationReady,
-  replacementFields, roleDescriptionFromSource, roleSeedValues, salaryFormat, suggestedFields, upperText, wordCount,
+  replacementFields, roleDescriptionFromSource, roleSeedValues, salaryFormat, suggestedFields, suggestedThresholds, upperText, wordCount,
   type GuideStep, type RoleFields, type RolePublication, type RoleSeed,
 } from './roleGuide'
 
@@ -95,6 +96,15 @@ export default function RecruitmentQRoleEditor({ clientId, clientName, view, gui
   const sourceRequest = useRef(0)
   const uploadInput = useRef<HTMLInputElement>(null)
   const [brief, setBrief] = useState('')
+  const [criteria, setCriteria] = useState('')
+  const [dictating, setDictating] = useState(false)
+  const [inBackground, setInBackground] = useState(false)
+  const [skillOptions, setSkillOptions] = useState<string[]>([])
+  const [skillError, setSkillError] = useState(false)
+  const [elapsed, setElapsed] = useState<number>()
+  const [skillTarget, setSkillTarget] = useState<'skills' | 'preferredSkills'>('skills')
+  const reviewedSkills = useRef(false)
+  const scoreRevision = useRef(0)
   const [step, setStep] = useState<GuideStep>(guided ? 'brief' : 'all')
   const [publication, setPublication] = useState<RolePublication>({ mode: guided ? 'draft' : 'now' })
   const [thinking, setThinking] = useState(false)
@@ -108,7 +118,23 @@ export default function RecruitmentQRoleEditor({ clientId, clientName, view, gui
   const missing = missingRoleSteps(values, requestOptions)
   const description = values.description || ''
   const words = wordCount(description)
-  const busy = saving || sourceReading || thinking
+  const busy = saving || sourceReading || (thinking && !inBackground)
+  const showAts = step === 'ats'
+
+  useEffect(() => {
+    if (!showAts) return
+    reviewedSkills.current = true
+    setSkillOptions([])
+    setSkillError(false)
+    if (!description && !values.title) return
+    const controller = new AbortController()
+    void getRoleSkillOptions(clientId, values.title || '', description, controller.signal).then(result => {
+      if (controller.signal.aborted) return
+      if (result.ok) setSkillOptions(result.data)
+      else setSkillError(true)
+    })
+    return () => controller.abort()
+  }, [showAts, clientId, description, values.title])
 
   useEffect(() => {
     mounted.current = true
@@ -116,8 +142,8 @@ export default function RecruitmentQRoleEditor({ clientId, clientName, view, gui
   }, [])
 
   useEffect(() => {
-    onPendingChange?.({ dirty, busy })
-  }, [busy, dirty, onPendingChange])
+    onPendingChange?.({ dirty, busy: busy || dictating })
+  }, [busy, dictating, dirty, onPendingChange])
 
   useEffect(() => () => { onPendingChange?.({ dirty: false, busy: false }) }, [onPendingChange])
 
@@ -203,6 +229,7 @@ export default function RecruitmentQRoleEditor({ clientId, clientName, view, gui
     }
     if (guided) {
       if (readFromSource('requiredSkills')) patch.skills = draft.requiredSkills
+      if (readFromSource('preferredSkills')) patch.preferredSkills = draft.preferredSkills
       const jobText = roleDescriptionFromSource(draft.sourceParsedJson)
       if (jobText) patch.description = jobText
       for (const name of Object.keys(patch) as Array<keyof RoleFields>) if (edited.current.has(name)) delete patch[name]
@@ -229,7 +256,7 @@ export default function RecruitmentQRoleEditor({ clientId, clientName, view, gui
   }
 
   async function save(values?: RoleFields) {
-    if (savingGuard.current || busy) return
+    if (savingGuard.current || busy || thinking || dictating) return
     if (guided && (step !== 'review' || !publicationReady(publication) || (!receipt && missing.length))) return
     const plan = guided ? publication : undefined
     if (!receipt && (!values || !annualBudget(values.salaryBudget))) return
@@ -252,7 +279,9 @@ export default function RecruitmentQRoleEditor({ clientId, clientName, view, gui
             workLocationId: matchedLocations.length === 1 ? matchedLocations[0].id : undefined,
             workOrderId: values.workOrderId, openings: values.openings, experienceMin: values.experienceMin, experienceMax: values.experienceMax,
             priority: values.priority, requesterUserId: values.requesterUserId, notes: values.notes?.trim(), description: values.description.trim(),
-            passScore: thresholds[1], rejectScore: thresholds[0], skills: terms(guided ? values.skills : sourceDetails?.requiredSkills), preferredSkills: terms(sourceDetails?.preferredSkills),
+            passScore: thresholds[1], rejectScore: thresholds[0], skills: terms(guided ? values.skills : sourceDetails?.requiredSkills),
+            preferredSkills: terms(guided ? values.preferredSkills : sourceDetails?.preferredSkills),
+            skillsReviewed: guided && (reviewedSkills.current || edited.current.has('preferredSkills')),
             qualification: values.qualification?.trim(), certifications: sourceDetails?.certifications, employmentType: sourceDetails?.employmentType,
             sourceDocumentName: sourceFile?.name,
           }, plan)
@@ -296,34 +325,65 @@ export default function RecruitmentQRoleEditor({ clientId, clientName, view, gui
 
   function applySuggestions(patch: Partial<RoleFields>) {
     const city = locations.length === 1 ? locations[0] : locations.find(row => row.isPrimary)
+    if (!scoreRevision.current) setThresholds([30, 60])
+    setCriteria('')
+    reviewedSkills.current = false
     fill(replacementFields(patch, generated.current, edited.current, city && locationLabel(city)))
     generated.current = Object.keys(patch) as (keyof RoleFields)[]
     setPublication({ mode: 'draft' })
   }
 
-  async function draftBrief() {
-    if (!brief.trim() || busy || inference.current) return
+  async function draftBrief(atsOnly = false) {
+    const input = (atsOnly ? criteria : brief).trim()
+    if (!input || busy || dictating || inference.current) return
+    const withAts = atsOnly || /\b(ats|scoring|shortlist|reject|cutoff)\b|स्कोर|एटीएस|शॉर्टलिस्ट|रिजेक्ट/i.test(input)
     const controller = new AbortController()
     inference.current = controller
+    const revision = scoreRevision.current
+    const initial = form.getFieldsValue()
+    const started = performance.now()
+    setElapsed(undefined)
+    const timer = window.setTimeout(() => {
+      if (inference.current !== controller) return
+      setInBackground(true)
+      if (!atsOnly) setStep('all')
+    }, 12000)
     setThinking(true); setTip(''); setError('')
     try {
-      const response = await suggestRecruitmentQRole(clientId, brief.trim(), controller.signal)
+      const response = await suggestRecruitmentQRole(clientId, input, controller.signal, atsOnly, atsOnly ? values.title : undefined)
       if (controller.signal.aborted) return
       if (!response.ok || !response.data) {
         setError(response.error || 'FrevoPilot is unavailable. Keep this brief and fill the missing details.')
         return
       }
-      const patch = suggestedFields(response.data, edited.current)
-      if (!Object.keys(patch).length) {
+      const result = response.data
+      setElapsed((performance.now() - started) / 1000)
+      const current = form.getFieldsValue()
+      const patch = suggestedFields(result, atsOnly ? new Set() : edited.current)
+      for (const k of Object.keys(patch) as (keyof RoleFields)[]) {
+        if (initial[k] !== current[k] || (atsOnly && !['skills', 'preferredSkills', 'qualification', 'experienceMin', 'experienceMax'].includes(k))) delete patch[k]
+      }
+      const hasScores = withAts && (result.passScore != null || result.rejectScore != null)
+      const scores = hasScores && revision === scoreRevision.current ? suggestedThresholds(result, !atsOnly && !revision ? [30, 60] : thresholds) : undefined
+      if (!Object.keys(patch).length && !hasScores && !withAts) {
         setTip('No new details found. Try a more specific brief or fill the card manually.')
         return
       }
-      applySuggestions(patch)
-      setTip('FrevoPilot filled the card. Review the suggested details before saving.')
+      if (atsOnly) {
+        form.setFieldsValue(patch)
+        for (const k of Object.keys(patch) as (keyof RoleFields)[]) edited.current.add(k)
+        setDirty(true)
+      } else if (Object.keys(patch).length) applySuggestions(patch)
+      if (scores) setThresholds(scores)
+      if (withAts) setStep('ats')
+      setTip(scores === null ? 'Check both cutoffs. The shortlist score must be higher than the rejection score.'
+        : withAts && !hasScores ? 'Cutoffs unchanged. Review the criteria below or set the scores manually.'
+        : 'Review the FrevoPilot suggestions before saving.')
     } catch {
       if (!controller.signal.aborted) setError('FrevoPilot is unavailable. Fill the card manually or retry.')
     } finally {
-      if (inference.current === controller) { inference.current = null; setThinking(false) }
+      window.clearTimeout(timer)
+      if (inference.current === controller) { inference.current = null; setThinking(false); setInBackground(false) }
     }
   }
 
@@ -338,6 +398,14 @@ export default function RecruitmentQRoleEditor({ clientId, clientName, view, gui
   const all = !guided || step === 'all'
   const review = step === 'review'
   const locked = busy || !!receipt
+  function chooseScores(low: number, high: number) {
+    if (low >= high) return
+    scoreRevision.current++
+    setThresholds([low, high])
+    setDirty(true)
+  }
+  const selectedSkills = new Set([...(terms(values.skills) || []), ...(terms(values.preferredSkills) || [])].map(upperText))
+  const availableSkills = skillOptions.filter(skill => !selectedSkills.has(upperText(skill)))
   const quickChoices: { label: string; patch: Partial<RoleFields> }[] =
     step === 'experience' ? [[0, 1], [1, 3], [3, 5], [5, 8]].map(([min, max]) => ({ label: min + '–' + max + ' years', patch: { experienceMin: min, experienceMax: max } }))
     : step === 'openings' ? [1, 2, 5, 10].map(openings => ({ label: String(openings), patch: { openings } }))
@@ -369,14 +437,14 @@ export default function RecruitmentQRoleEditor({ clientId, clientName, view, gui
         <Form.Item hidden={!all && step !== 'location'} name="location" label={<RecruitmentQFilterLabel kind="location">City</RecruitmentQFilterLabel>} rules={requiredText('the city')} getValueFromEvent={value => String(value || '').toUpperCase()}>
           <AutoComplete options={optionsFor(locations.flatMap(row => [row.name, row.city]))} filterOption={suggestMasterOption} maxLength={160} popupClassName="recruitment-q-role-options" />
         </Form.Item>
-        <Form.Item hidden={!all && step !== 'qualification'} name="qualification" label="Qualification required" className="recruitment-q-field-wide">
+        <Form.Item hidden={!all && !showAts && step !== 'qualification'} name="qualification" label="Qualification required" className="recruitment-q-field-wide">
           <AutoComplete allowClear options={optionsFor(['MBA', 'BBA', 'B.Com', 'B.Tech', 'MCA', 'B.Sc', ...seeds.map(s => s.qualification || '')])}
             filterOption={suggestMasterOption} placeholder="Type a qualification or leave blank if none is required">
             <Input maxLength={180} />
           </AutoComplete>
         </Form.Item>
-        <Form.Item hidden={!all && step !== 'experience'} name="experienceMin" label="Least years of work" rules={[{ required: true, type: 'number', min: 0, message: 'Enter the minimum years.' }]}><RecruitmentExperienceInput unit="years" min={0} max={60} step={0.5} /></Form.Item>
-        <Form.Item hidden={!all && step !== 'experience'} name="experienceMax" label="Most years of work" dependencies={['experienceMin']} rules={[{ required: true, type: 'number', min: 0, message: 'Enter the maximum years.' }, ({ getFieldValue }) => ({
+        <Form.Item hidden={!all && !showAts && step !== 'experience'} name="experienceMin" label="Least years of work" rules={[{ required: true, type: 'number', min: 0, message: 'Enter the minimum years.' }]}><RecruitmentExperienceInput unit="years" min={0} max={60} step={0.5} /></Form.Item>
+        <Form.Item hidden={!all && !showAts && step !== 'experience'} name="experienceMax" label="Most years of work" dependencies={['experienceMin']} rules={[{ required: true, type: 'number', min: 0, message: 'Enter the maximum years.' }, ({ getFieldValue }) => ({
           validator: (_rule, value) => value == null || value >= Number(getFieldValue('experienceMin') || 0) ? Promise.resolve() : Promise.reject(new Error('Use at least the minimum years.')),
         })]}><RecruitmentExperienceInput unit="years" min={0} max={60} step={0.5} /></Form.Item>
         <Form.Item hidden={!all && step !== 'salaryBudget'} name="salaryBudget" label="Salary budget (INR per year)" rules={[{ required: true, message: 'Enter the salary budget.' }, {
@@ -391,15 +459,18 @@ export default function RecruitmentQRoleEditor({ clientId, clientName, view, gui
           { required: true, whitespace: true, message: 'Describe the job in at least 30 words.' },
           { validator: (_rule, value) => !value || wordCount(value) >= minimumDescriptionWords ? Promise.resolve() : Promise.reject(new Error('Write at least 30 words about the job.')) },
         ]}><Input.TextArea rows={3} maxLength={8000} /></Form.Item>
-        {guided && <Form.Item hidden={!all && step !== 'skills'} name="skills" label="Required skills" className="recruitment-q-field-wide">
+        {guided && <Form.Item hidden={!all && !showAts && step !== 'skills'} name="skills" label="Required skills" className="recruitment-q-field-wide">
           <Input.TextArea autoSize={{ minRows: 2, maxRows: 4 }} placeholder="Separate skills with commas" maxLength={2000} />
+        </Form.Item>}
+        {guided && <Form.Item hidden={!all && !showAts && step !== 'skills'} name="preferredSkills" label="Preferred skills" className="recruitment-q-field-wide">
+          <Input.TextArea autoSize={{ minRows: 1, maxRows: 4 }} placeholder="Optional skills, separated by commas" maxLength={2000} />
         </Form.Item>}
         {linkOrder && <Form.Item hidden={!all && step !== 'workOrderId'} name="workOrderId" label={<RecruitmentQFilterLabel kind="workOrder">Work order</RecruitmentQFilterLabel>} className="recruitment-q-field-wide" extra={orderError}>
           <Select allowClear showSearch optionFilterProp="label" loading={orderLoading} placeholder="Use internal work order" popupClassName="recruitment-q-role-options" options={workOrders.map(row => ({ value: row.id, label: [row.workOrderNumber, row.subject].filter(Boolean).join(' · ') }))} />
         </Form.Item>}
       </div>
       {(step === 'brief' || all || sourceFile) && <Space wrap className="recruitment-q-source-actions">
-        <Button size="small" icon={<FileAddOutlined />} loading={sourceReading} onClick={() => uploadInput.current?.click()}>Prefill from JD</Button>
+        <Button size="small" icon={<FileAddOutlined />} disabled={thinking || dictating || locked} loading={sourceReading} onClick={() => uploadInput.current?.click()}>Prefill from JD</Button>
         <input hidden ref={uploadInput} type="file" accept=".pdf,.docx,.txt" aria-label="Job description file" onChange={event => {
           const file = event.currentTarget.files?.[0]
           event.currentTarget.value = ''
@@ -412,7 +483,11 @@ export default function RecruitmentQRoleEditor({ clientId, clientName, view, gui
       {(step === 'ats' || all) && <details className="recruitment-q-ats-thresholds" open={step === 'ats'}>
         <summary>ATS score thresholds</summary>
         <Slider {...thresholdHandleLabels} range min={0} max={100} value={thresholds} disabled={busy || Boolean(receipt)}
-          onChange={value => { if (value[0] < value[1]) { setThresholds([value[0], value[1]]); setDirty(true) } }} />
+          onChange={value => chooseScores(value[0], value[1])} />
+        {showAts && <div className="role-extras">
+          {[[20, 50], [30, 60], [40, 75]].map(([low, high]) => <Button size="small" key={low}
+            onClick={() => chooseScores(low, high)}>{low}% / {high}%</Button>)}
+        </div>}
         <Typography.Text type="secondary">Suggest reject ≤ {thresholds[0]}% · Suggest shortlist ≥ {thresholds[1]}% · Recruiter decides</Typography.Text>
       </details>}
     </Form>
@@ -430,7 +505,7 @@ export default function RecruitmentQRoleEditor({ clientId, clientName, view, gui
 
   return <article className="role-guide recruitment-q-glass" aria-label={title} ref={card}>
     {modalHolder}
-    <RoleGuideCard client={clientName} values={values} job={addingJob} step={step} missing={missing} disabled={locked}
+    <RoleGuideCard client={clientName} values={values} job={addingJob} step={step} missing={missing} disabled={locked || dictating}
       requester={requestOptions.find(o => o.value === values.requesterUserId)?.label} thresholds={thresholds} choose={ask} />
     <div className="role-guide-side">
       <header>
@@ -438,30 +513,56 @@ export default function RecruitmentQRoleEditor({ clientId, clientName, view, gui
         <div><small>FrevoPilot · {clientName}</small><h3>{guideSteps[step][1]}</h3></div>
         <Button type="text" aria-label="Close card" icon={<CloseOutlined />} onClick={close} disabled={busy} />
       </header>
+      {thinking && <div className="role-brief-actions" role="status">
+        <small>{inBackground ? 'FrevoPilot is still working. You can edit the fields now. Your changes take priority.' : 'FrevoPilot is reading your instructions…'}</small>
+        <Button onClick={() => { inference.current?.abort(); inference.current = null; setThinking(false); setInBackground(false) }}>Stop</Button>
+      </div>}
+      {showAts && <div className="role-brief">
+        <Input.TextArea aria-label="ATS instructions" rows={2} maxLength={2000} value={criteria} disabled={locked || thinking}
+          placeholder="Shortlist at 75%, reject at 35%. Require SQL and Excel. Prefer Power BI."
+          onChange={e => { setCriteria(e.target.value); setDirty(true) }} />
+        <div className="role-brief-actions">
+          <FrevoPilotMic key="ats" purpose="hiring" clientId={clientId} value={criteria} onChange={text => { setCriteria(text); setDirty(true) }} onBusy={setDictating} disabled={locked || thinking} />
+          <Button type="primary" disabled={!criteria.trim() || dictating || thinking || locked} onClick={() => void draftBrief(true)}>Apply ATS with FrevoPilot</Button>
+        </div>
+        <small>Or edit below. Skills, qualification and experience also update this role.</small>
+        {skillError && <small role="status">JD suggestions unavailable. You can still enter skills below.</small>}
+        {!!availableSkills.length && <div className="role-extras">
+          <small>From this JD · add as</small>
+          <Select aria-label="Add suggested skills as" size="small" value={skillTarget} disabled={locked} onChange={setSkillTarget}
+            options={[{ label: 'Required', value: 'skills' }, { label: 'Preferred', value: 'preferredSkills' }]} />
+          {availableSkills.map(skill => <Button key={skill} size="small" disabled={locked} onClick={() => {
+            edited.current.add(skillTarget)
+            form.setFieldValue(skillTarget, [...(terms(values[skillTarget]) || []), skill].join(', '))
+            setDirty(true)
+          }}>+ {skill}</Button>)}
+        </div>}
+      </div>}
       {step === 'brief' && <div className="role-brief">
-        <Input.TextArea aria-label="Hiring brief" rows={3} maxLength={2000} value={brief} disabled={locked}
+        <Input.TextArea aria-label="Hiring brief" rows={3} maxLength={2000} value={brief} disabled={locked || thinking}
           placeholder="e.g. Hire 2 QA engineers in Noida for the Engineering team. 3–5 years, SQL and API testing, ₹8–12 LPA."
           onChange={e => { setBrief(e.target.value); setDirty(true) }} />
         <div className="role-brief-actions">
-          <Button type="primary" loading={thinking} disabled={!brief.trim() || lookupsLoading || sourceReading} onClick={() => void draftBrief()}>
+          <FrevoPilotMic key="brief" purpose="hiring" clientId={clientId} value={brief} onChange={text => { setBrief(text); setDirty(true) }} onBusy={setDictating} disabled={locked || thinking} />
+          <Button type="primary" loading={thinking} disabled={dictating || !brief.trim() || lookupsLoading || sourceReading} onClick={() => void draftBrief()}>
             {thinking ? 'Filling card…' : 'Fill with FrevoPilot'}
           </Button>
-          {thinking ? <Button onClick={() => { inference.current?.abort(); inference.current = null; setThinking(false) }}>Stop</Button>
-            : <Button disabled={locked} onClick={() => ask(next)}>{missing.length ? 'Fill manually' : 'Review'}</Button>}
+          {!thinking && <Button disabled={locked || dictating} onClick={() => ask(next)}>{missing.length ? 'Fill manually' : 'Review'}</Button>}
           {!brief && <Button type="link" disabled={locked} onClick={() => {
             setBrief('Hire 2 QA Engineers for the Engineering team in Noida. 3–5 years of experience in SQL and API testing. Budget ₹8–12 LPA. They will test releases, investigate defects and automate regression tests.')
             setDirty(true)
           }}>Try example</Button>}
         </div>
-        {!!seeds.length && <Select showSearch value={undefined} aria-label="Reuse a role" disabled={locked || lookupsLoading} placeholder="Or start with an existing role" optionFilterProp="label"
+        {!!seeds.length && <Select showSearch value={undefined} aria-label="Reuse a role" disabled={locked || dictating || thinking || lookupsLoading} placeholder="Or start with an existing role" optionFilterProp="label"
           options={seeds.map((seed, index) => ({ value: index, label: [seed.title, seed.department, seed.location].filter(Boolean).join(' · ') }))}
           onChange={(index: number) => {
             const patch = roleSeedValues(seeds[index])
             for (const k of Object.keys(patch) as (keyof RoleFields)[]) if (patch[k] == null || patch[k] === '' || edited.current.has(k)) delete patch[k]
+            setElapsed(undefined)
             applySuggestions(patch); setTip('Reused role details. Review them for this opening.')
           }} />}
       </div>}
-      {tip && <small className="role-guide-tip" role="status">{tip}</small>}
+      {tip && <small className="role-guide-tip" role="status">{tip}{elapsed !== undefined && <span> · {elapsed.toFixed(1)} s</span>}</small>}
       {roleForm}
       {!!quickChoices.length && <div className="role-extras">{quickChoices.map(c => <Button size="small" key={c.label} disabled={locked}
         onClick={() => fill(c.patch, true)}>{c.label}</Button>)}</div>}
@@ -470,6 +571,10 @@ export default function RecruitmentQRoleEditor({ clientId, clientName, view, gui
           <b>{values.title} · {values.openings} opening{values.openings === 1 ? '' : 's'}</b>
           <p>{description}</p>
           {values.skills && <p>Required skills · {values.skills}</p>}
+          {values.preferredSkills && <p>Preferred skills · {values.preferredSkills}</p>}
+          <div className="role-extras"><b>Set up ATS for this role?</b>
+            <Button size="small" disabled={locked} onClick={() => ask('ats')}>Review criteria · {thresholds[0]}% / {thresholds[1]}%</Button>
+          </div>
           {values.qualification && <p>Qualification · {values.qualification}</p>}
           {values.notes && <p>Notes · {values.notes}</p>}
           <RoleQuestions values={values} />
@@ -478,11 +583,11 @@ export default function RecruitmentQRoleEditor({ clientId, clientName, view, gui
           onChange={p => { setPublication(p); setDirty(true) }} /> : <p>Save as a draft for a publisher to review.</p>}
       </>}
       {step !== 'brief' && <footer className="role-guide-actions">
-        {!receipt && <Button type="text" disabled={locked} onClick={() => ask('brief')}>FrevoPilot</Button>}
+        {!receipt && <Button type="text" disabled={locked || dictating || thinking} onClick={() => ask('brief')}>FrevoPilot</Button>}
         {review && (!missing.length || receipt) ? <Button type="primary" loading={saving}
-          disabled={busy || !publicationReady(publication) || (!receipt && lookupsLoading)}
+          disabled={busy || thinking || dictating || !publicationReady(publication) || (!receipt && lookupsLoading)}
           onClick={() => receipt ? void save() : form.submit()}>{saveButtonText}</Button>
-          : <Button type="primary" disabled={locked || lookupsLoading} icon={<ArrowRightOutlined />}
+          : <Button type="primary" disabled={locked || dictating || lookupsLoading} icon={<ArrowRightOutlined />}
             onClick={() => {
               if (step === next) void form.validateFields(step === 'experience' ? ['experienceMin', 'experienceMax'] : [next as keyof RoleFields]).catch(() => {})
               else ask(next)

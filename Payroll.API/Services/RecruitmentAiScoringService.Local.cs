@@ -33,13 +33,17 @@ public sealed partial class RecruitmentAiScoringService
         return local.Count == 0 ? 240 : Math.Clamp(local.Max(model => model.RequestTimeoutSeconds) * 3 + 60, 240, 900);
     }
 
-    private async Task<ProviderSendResult> SendLocalProviderAsync(RecruitmentAiScoringSecretRow settings, string key,
-        string prompt, string? instruction, byte[]? document, CancellationToken cancellationToken)
+    private Task<ProviderSendResult> SendLocalProviderAsync(RecruitmentAiScoringSecretRow settings, string key,
+        string prompt, string? instruction, byte[]? document, CancellationToken cancellationToken) =>
+        SendLocalWithQueueAsync(settings, key, prompt, instruction, document, cancellationToken, queueSeconds: 30);
+
+    private async Task<ProviderSendResult> SendLocalWithQueueAsync(RecruitmentAiScoringSecretRow settings, string key,
+        string prompt, string? instruction, byte[]? document, CancellationToken cancellationToken, int queueSeconds)
     {
         using var observation = ObserveProvider(settings);
         try
         {
-            var result = await SendLocalProviderCoreAsync(settings, key, prompt, instruction, document, cancellationToken);
+            var result = await SendLocalProviderCoreAsync(settings, key, prompt, instruction, document, cancellationToken, queueSeconds);
             if (observation is not null)
             {
                 observation.Succeeded = result.Success;
@@ -52,7 +56,7 @@ public sealed partial class RecruitmentAiScoringService
     }
 
     private async Task<ProviderSendResult> SendLocalProviderCoreAsync(RecruitmentAiScoringSecretRow settings, string key,
-        string prompt, string? instruction, byte[]? document, CancellationToken cancellationToken)
+        string prompt, string? instruction, byte[]? document, CancellationToken cancellationToken, int queueSeconds)
     {
         if (document is { Length: > 0 }) return new(false, "UnsupportedInput", "Local LLM accepts extracted text only; use OCR/manual review for scanned PDFs.", "");
         HttpRequestMessage message;
@@ -60,7 +64,7 @@ public sealed partial class RecruitmentAiScoringService
         catch (LocalLlmException error) { return new(false, error.Status, error.Message, ""); }
         using (message)
         {
-            if (!await localInferenceGate.WaitAsync(TimeSpan.FromSeconds(30), cancellationToken))
+            if (!await localInferenceGate.WaitAsync(TimeSpan.FromSeconds(queueSeconds), cancellationToken))
                 return new(false, "LocalBusy", "Local LLM is busy. No request was sent; retry when the current generation finishes.", "");
             var requestStarted = false;
             try
