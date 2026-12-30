@@ -210,11 +210,11 @@ public sealed class RecruitmentQuickFlowTests
                 CREATE TABLE recruitment_internal_interview_sessions (InterviewId BIGINT, Status VARCHAR(32), TranscriptionConsent BOOLEAN,
                     RetainUntilUtc DATETIME(6), MediaState VARCHAR(24));
                 CREATE TABLE recruitment_internal_interview_events (Id BIGINT PRIMARY KEY, InterviewId BIGINT, EventKey VARCHAR(64),
-                    Kind VARCHAR(40), Actor VARCHAR(64), QuestionEventId BIGINT, Text MEDIUMTEXT);
+                    Kind VARCHAR(40), Actor VARCHAR(64), QuestionEventId BIGINT, Text MEDIUMTEXT, Source VARCHAR(32) NOT NULL DEFAULT 'interview');
                 INSERT INTO recruitment_internal_interview_sessions VALUES
                     (1,'Completed',TRUE,UTC_TIMESTAMP()+INTERVAL 1 DAY,'Closed'),
                     (2,'Completed',FALSE,UTC_TIMESTAMP()+INTERVAL 1 DAY,'Closed');
-                INSERT INTO recruitment_internal_interview_events VALUES
+                INSERT INTO recruitment_internal_interview_events (Id,InterviewId,EventKey,Kind,Actor,QuestionEventId,Text) VALUES
                     (11,1,'q1','question','ai-assistant',NULL,'Describe a renewal campaign.'),
                     (12,1,'a1','answer','candidate',11,'I measured renewals weekly.'),
                     (13,1,'review:12:failed:0','ai-error','ai-assistant',11,'Recovered'),
@@ -235,6 +235,7 @@ public sealed class RecruitmentQuickFlowTests
             Assert.Equal(new long[] { 3, 1 }, review.Rows.Select(r => r.Id));
             var count = Assert.IsType<InterviewReviewCounts>(review.Rows.Single(row => row.Id == 1).AnswerReview);
             Assert.Equal((3, 1, 1, 1, 1), (count.Answered, count.Cited, count.Verify, count.Pending, count.Manual));
+            Assert.Equal(1, (await repo.GetInterviewsPageAsync(hr, 4, 1, 1, null, null, default, true, "manual")).Total);
             Assert.Equal(1, (await repo.GetInterviewsPageAsync(hr, 4, 1, 1, null, null, default, true, "pending")).Total);
             Assert.Equal(1, (await repo.GetInterviewsPageAsync(panel, 4, 1, 1, null, null, default, true, "cited")).Total);
             await db.ExecuteAsync("UPDATE recruitment_interviews SET DecisionApproverUserId=8 WHERE Id=1");

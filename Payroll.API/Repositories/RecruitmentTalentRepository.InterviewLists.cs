@@ -136,7 +136,7 @@ public sealed partial class RecruitmentTalentRepository
                 COUNT(DISTINCT IF(n.Category IN ('needsHumanReview','inconsistency'),ans.Id,NULL)) Verify,
                 COUNT(DISTINCT IF(r.Id IS NULL AND f.Id IS NULL,ans.Id,NULL)) Pending,
                 COUNT(DISTINCT IF(r.Id IS NOT NULL OR f.Id IS NOT NULL,ans.Id,NULL))
-                    - COUNT(DISTINCT IF(n.Category IS NOT NULL,ans.Id,NULL)) Manual
+                    - COUNT(DISTINCT IF(n.Category IS NOT NULL,ans.Id,NULL)) AS `Manual`
             {InterviewScopeJoin}
             JOIN recruitment_internal_interview_sessions s ON s.InterviewId=i.Id AND s.Status='Completed'
                 AND s.TranscriptionConsent=TRUE AND s.MediaState<>'Purged' AND s.RetainUntilUtc>UTC_TIMESTAMP(6)
