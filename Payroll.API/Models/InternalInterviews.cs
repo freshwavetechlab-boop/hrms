@@ -16,13 +16,14 @@ public sealed class InternalInterviewOptions
         // Backward compatible with existing Coolify installations during credential migration.
         if (string.IsNullOrEmpty(options.RelaySecret)) options.RelaySecret = config["InternalInterviews:LiveKitApiSecret"] ?? "";
         if (config.GetValue<bool>("InternalInterviews:FrevDeskRelayEnabled"))
-            options.SupportRelay = new(Services.DevSetuRelay.DefaultSocket, Services.DevSetuRelay.DefaultTicket);
+            options.SupportRelay = Services.DevSetuRelay.Defaults(config);
         if (config["InternalInterviews:FrevMeetScope"] is "test" or "all")
-            options.MeetingRelay = new(config["InternalInterviews:FrevMeetScope"]!);
+            options.MeetingRelay = Services.FrevMeet.Defaults(config, config["InternalInterviews:FrevMeetScope"]!);
         return options;
     }
     internal Payroll.API.Services.DevSetuRelay? SupportRelay { get; set; }
     internal Payroll.API.Services.FrevMeet? MeetingRelay { get; set; }
+    internal Services.IntegrationPauses Paused { get; set; } = new();
     public bool SpeechEnabled { get; set; }
     public string RecordingDirectory { get; set; } = "";
     public long LocalModelId { get; set; }

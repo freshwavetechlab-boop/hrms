@@ -1,108 +1,47 @@
-import { useEffect, useState } from 'react'
-import { DeleteOutlined, EditOutlined, PlusOutlined, ReloadOutlined, VideoCameraOutlined } from '@ant-design/icons'
-import { Alert, Button, Card, Form, Input, Modal, Space, Tag } from 'antd'
-import { deleteJson, getJsonResult, postJson, putJson } from '../services/apiClient'
+import { useState } from 'react'
+import { DeleteOutlined, EditOutlined, PlusOutlined, VideoCameraOutlined } from '@ant-design/icons'
+import { Alert, Button, Card, Form, Input, Modal, Tag } from 'antd'
 import { WorkspaceIcon } from '../theme/WorkspaceTheme'
-import { PageHeaderPortal } from './layout/AppPageHeader'
 import './FrevMeetSettings.css'
 import './FrevMeet.css'
 
 const relayName = 'devsetu-websocket'
 const relayLabel = 'DevSetu WebSocket Relay'
-type Meeting = { scope: 'off' | 'test' | 'all'; webSocketUrl: string; controlUrl: string }
-type Connection = {
-  meeting?: Meeting
-  hasConnectionOverride?: boolean
+export type Channel = 'ess' | 'admin' | 'guests' | 'speech' | 'recording' | 'transcript' | 'assisted'
+export type Meeting = { scope: 'off' | 'test' | 'all'; webSocketUrl: string; controlUrl: string }
+export type Connection = {
+  meeting: Meeting
+  hasConnectionOverride: boolean
+  hasMeetingOverride: boolean
+  callingConfigured: boolean
+  paused: Record<Channel, boolean>
   relayWebSocketUrl: string; ticketEndpoint: string
   version: string; credentialsReady: boolean; savedCredentials: boolean
 }
+export type SaveSettings = (body: Record<string, unknown> | null, message: string) => Promise<boolean>
 type Fields = { webSocketUrl: string; ticketEndpoint: string }
-const path = '/api/integrations/frevmeet'
-const options = { loader: false, toast: false }
 
-export default function FrevMeetSettings() {
-  const [connection, setConnection] = useState<Connection | null>(null)
-  const [dialog, setDialog] = useState<'edit' | 'remove' | null>(null)
-  const [busy, setBusy] = useState(true)
+export function DeskSettings({ connection, busy, save }: { connection: Connection; busy: boolean; save: SaveSettings }) {
+  const [dialog, open] = useState<'edit' | 'remove' | null>(null)
   const [error, setError] = useState('')
-  const [notice, setNotice] = useState('')
-  const saved = !!connection?.hasConnectionOverride
+  const saved = connection.hasConnectionOverride
   const action = saved ? 'Edit connection' : 'Add connection'
-
-  const [refreshId, setRefreshId] = useState(0)
-
-  useEffect(() => {
-    const controller = new AbortController()
-    const { signal } = controller
-    void getJsonResult<Connection | null>(path, null, { ...options, signal }).then(result => {
-      if (signal.aborted) return
-      setConnection(result.data)
-      setError(result.data ? '' : result.error || 'Could not load FrevMeet settings.')
-      setBusy(false)
-    })
-    return () => controller.abort()
-  }, [refreshId])
-
   async function change(fields?: Fields) {
-    if (!connection || busy) return
-    setBusy(true)
-    setError('')
-    const version = connection.version
-    const save = version ? putJson : postJson
-    const result = fields
-      ? await save(path, { ...fields, version, transport: relayName }, null as Connection | null, options)
-      : await deleteJson<Connection | null>(path + '?version=' + encodeURIComponent(version), null, options)
-    setBusy(false)
-    if (!result.ok || !result.data) {
-      setError(result.error || 'Could not update FrevMeet settings. Refresh and try again.')
-      return
-    }
-    setConnection(result.data)
-    setDialog(null)
-    setNotice(fields ? 'FrevDesk connection saved.' : 'FrevDesk override removed.')
+    const ok = await save(fields ? { ...fields, transport: relayName } : null,
+      fields ? 'FrevDesk connection saved.' : 'FrevDesk override removed.')
+    if (ok) open(null)
+    else setError('Could not save. Verify the trusted gateway and check for changes by another administrator.')
   }
-
-  async function changeMeet(meeting: Meeting) {
-    if (!connection || busy) return
-    setBusy(true); setError(''); setNotice('')
-    const save = connection.version ? putJson : postJson
-    const result = await save(path, { transport: 'frevmeet', webSocketUrl: '', version: connection.version, meeting },
-      null as Connection | null, options)
-    setBusy(false)
-    if (!result.ok || !result.data?.meeting) return setError(result.error || 'FrevMeet could not be saved. Check the API version.')
-    setConnection(result.data)
-    setNotice('FrevMeet settings saved. Active rooms keep their connection.')
-  }
-
-  function open(next: typeof dialog) {
-    setError('')
-    setNotice('')
-    setDialog(next)
-  }
-
   return <section className="fm-connection-settings" aria-label="Calling connection">
-    <PageHeaderPortal slot="frevmeet-page-controls">
-      <Space wrap>
-        <Button icon={<ReloadOutlined />} loading={busy && !dialog} onClick={() => {
-          setBusy(true)
-          setNotice('')
-          setRefreshId(id => id + 1)
-        }}>Refresh</Button>
-        <Button type="primary" icon={saved ? <EditOutlined /> : <PlusOutlined />} disabled={!connection || busy} onClick={() => open('edit')}>{action}</Button>
-      </Space>
-    </PageHeaderPortal>
-    {!dialog && error && <Alert type="error" showIcon message={error} />}
-    {notice && <Alert type="success" showIcon message={notice} />}
-    {connection?.meeting && <MeetSettings key={connection.version} value={connection.meeting} busy={busy} save={changeMeet}/>}
-    {(connection || busy) && <Card loading={!connection}>
-      {connection && <>
+    <Card>
         <div className="fm-connection-summary">
           <span className="fm-connection-symbol"><WorkspaceIcon icon="support"><VideoCameraOutlined /></WorkspaceIcon></span>
           <div>
             <h2>FrevDesk calling</h2>
             <p>These settings apply to all clients. Change endpoints between calls.</p>
           </div>
-          <Tag color={saved ? 'blue' : 'default'}>{saved ? 'Configured' : 'Off'}</Tag>
+          <Tag>{saved ? 'Portal override' : 'Server settings'}</Tag>
+          <Button type="primary" icon={saved ? <EditOutlined /> : <PlusOutlined />} disabled={busy} onClick={() => { setError(''); open('edit') }}>{action}</Button>
         </div>
         <dl className="fm-connection-details">
           <div><dt>Transport</dt><dd>{relayLabel}</dd></div>
@@ -114,11 +53,10 @@ export default function FrevMeetSettings() {
         </dl>
         <div className="fm-connection-footer">
           <p>{saved ? 'Remove this override to use the server settings again.' : 'Add a connection to override the server URLs without restarting the app.'}</p>
-          {saved && <Button danger icon={<DeleteOutlined />} onClick={() => open('remove')} disabled={busy}>Remove override</Button>}
+          {saved && <Button danger icon={<DeleteOutlined />} onClick={() => { setError(''); open('remove') }} disabled={busy}>Remove override</Button>}
         </div>
-      </>}
-    </Card>}
-    {connection && dialog && <Modal open title={dialog === 'remove' ? 'Remove calling override?' : action}
+    </Card>
+    {dialog && <Modal open title={dialog === 'remove' ? 'Remove calling override?' : action}
       maskClosable={false} closable={!busy} keyboard={!busy} cancelButtonProps={{ disabled: busy }}
       onCancel={() => open(null)} confirmLoading={busy}
       okText={dialog === 'remove' ? 'Remove override' : 'Save connection'}
@@ -142,19 +80,19 @@ export default function FrevMeetSettings() {
   </section>
 }
 
-function MeetSettings({ value, busy, save }: { value: Meeting; busy: boolean; save: (next: Meeting) => Promise<void> }) {
+export function MeetSettings({ value, busy, save }: { value: Meeting; busy: boolean; save: (next: Meeting) => Promise<void> }) {
   const [next, setNext] = useState(value)
   return <form className="fm-settings" onSubmit={e => { e.preventDefault(); void save(next) }}>
     <div className="fm-setting-head"><div><h2><WorkspaceIcon icon="calendar"/> FrevMeet</h2>
-      <p>Choose which new rooms use the Server20 relay. FrevDesk calls keep their own connection.</p></div>
+      <p>Choose the relay for new rooms. Existing rooms keep their saved routes.</p></div>
       <button className="fm-primary" disabled={busy || JSON.stringify(next) === JSON.stringify(value)}>Save FrevMeet</button></div>
     <div className="fm-fields">
       <label>Use FrevMeet relay for<select value={next.scope} disabled={busy} onChange={e => setNext({ ...next, scope: e.target.value as Meeting['scope'] })}>
         <option value="off">Off · new rooms disabled</option><option value="test">Test meetings only</option>
-        <option value="all">Test meetings and interviews (Human, AI, Hybrid)</option>
+        <option value="all">Test meetings and all interviews</option>
       </select></label>
-      <label>WebSocket URL<input type="url" required maxLength={2048} value={next.webSocketUrl} disabled={busy} onChange={e => setNext({ ...next, webSocketUrl: e.target.value })}/></label>
-      <label>Control API URL<input type="url" required maxLength={2048} value={next.controlUrl} disabled={busy} onChange={e => setNext({ ...next, controlUrl: e.target.value })}/></label>
+      <label>WebSocket URL<input type="url" required={next.scope !== 'off'} maxLength={2048} value={next.webSocketUrl} disabled={busy} onChange={e => setNext({ ...next, webSocketUrl: e.target.value })}/></label>
+      <label>Control API URL<input type="url" required={next.scope !== 'off'} maxLength={2048} value={next.controlUrl} disabled={busy} onChange={e => setNext({ ...next, controlUrl: e.target.value })}/></label>
     </div>
     <small>Recording and room transcripts are optional. FrevMeet checks relay support before saving a room with either option enabled.</small>
   </form>

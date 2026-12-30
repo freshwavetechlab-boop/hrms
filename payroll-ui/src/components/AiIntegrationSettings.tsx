@@ -23,6 +23,7 @@ import {
 import type { RecruitmentAiProviderPool, RecruitmentAiScoringSettings } from '../types/payroll'
 import { aiModelEndpointLabel, canMakeAiModelActive, localPrimaryModel } from './aiModelActions'
 import LocalLlmRuntimeControl from './LocalLlmRuntimeControl'
+import IntegrationHub from './IntegrationHub'
 import ResumeTrainingExamples from './ResumeTrainingExamples'
 
 const providerOptions: Array<{ value: RecruitmentAiScoringSettings['providerCode']; label: string }> = [
@@ -50,7 +51,7 @@ const formatDate = (value?: string | null) => value ? new Date(value).toLocaleSt
 const formatNumber = (value: number) => new Intl.NumberFormat('en-IN', { notation: value >= 100_000 ? 'compact' : 'standard', maximumFractionDigits: 1 }).format(value)
 const editModel = (row: RecruitmentAiScoringSettings): RecruitmentAiScoringSettings => ({ ...row, apiKey: '' })
 
-export default function AiIntegrationSettings() {
+export default function AiIntegrationSettings({ openMeet }: { openMeet?: boolean }) {
   const [pool, setPool] = useState<RecruitmentAiProviderPool>(emptyAiProviderPool())
   const [editor, setEditor] = useState<RecruitmentAiScoringSettings>(emptyAiIntegration())
   const [loading, setLoading] = useState(true)
@@ -257,7 +258,9 @@ export default function AiIntegrationSettings() {
     || (localProvider && (!Number.isInteger(editor.requestTimeoutSeconds) || editor.requestTimeoutSeconds < 60 || editor.requestTimeoutSeconds > 600))
     || (editor.credentialStatus !== 'Ready' && !editor.apiKey?.trim())
 
-  return <section className="orchestration-shell ai-integration-settings" data-testid="ai-integration-settings" style={{ minWidth: 0 }}>
+  const selectedModel = pool.models.find(row => row.isPrimary)
+  return <IntegrationHub openMeet={openMeet} model={loading ? 'Loading…' : selectedModel?.modelName || 'None selected'}>
+    <section className="orchestration-shell ai-integration-settings" data-testid="ai-integration-settings" style={{ minWidth: 0 }}>
     <Card
       className="ai-model-pool-card"
       size="small"
@@ -343,5 +346,6 @@ export default function AiIntegrationSettings() {
         />
       </div>
     </Card>
-  </section>
+    </section>
+  </IntegrationHub>
 }

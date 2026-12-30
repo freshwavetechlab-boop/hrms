@@ -65,8 +65,10 @@ public sealed partial class InternalInterviewTransport
     internal async Task CheckCaptureAsync(MeetingCapture capture)
     {
         var options = await OptionsAsync(default);
+        Require(!capture.Recording || !options.Paused.Recording, "New recordings are paused in AI Integration.", 409);
+        Require(!capture.Transcript || !options.Paused.Transcript, "New transcripts are paused in AI Integration.", 409);
         var meet = options.MeetingRelay;
-        Require(meet?.Scope == "all", "Enable interviews in Security → Integrations → FrevMeet.", 409);
+        Require(meet?.Scope == "all", "Enable interviews in Security → Integrations → AI Integration → FrevMeet.", 409);
         // Capability probe only. This identifier never becomes an actual meeting.
         await meet!.ControlAsync(clients, configuration, options.RelaySecret, Guid.NewGuid().ToString("N"),
             "capture-check", default, capture: capture);

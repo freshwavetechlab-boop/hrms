@@ -5,10 +5,13 @@ using Payroll.API.Models;
 
 namespace Payroll.API.Services;
 
+public sealed record IntegrationPauses(bool Ess = false, bool Admin = false, bool Guests = false,
+    bool Speech = false, bool Recording = false, bool Transcript = false, bool Assisted = false);
 public sealed record FrevMeetSettingsView(string Version, bool SavedCredentials, bool CredentialsReady,
-    string RelayWebSocketUrl, string TicketEndpoint, FrevMeet Meeting, bool HasConnectionOverride);
+    string RelayWebSocketUrl, string TicketEndpoint, FrevMeet Meeting, bool HasConnectionOverride,
+    bool HasMeetingOverride, bool CallingConfigured, IntegrationPauses Paused);
 public sealed record FrevMeetSettingsInput(string WebSocketUrl, string Version, string Transport,
-    string? TicketEndpoint = null, FrevMeet? Meeting = null);
+    string? TicketEndpoint = null, FrevMeet? Meeting = null, IntegrationPauses? Paused = null);
 
 public sealed class FrevMeetSettingsStore(IConfiguration configuration, PortableIntegrationCredentialProtector protector)
 {
@@ -16,8 +19,21 @@ public sealed class FrevMeetSettingsStore(IConfiguration configuration, Portable
     private const string Code = "livekit:0";
     private const string ReadSql = "SELECT SettingsJson FROM modulesettings WHERE client_id=0 AND ModuleCode=@Code";
     private sealed record Stored(string Credentials, string Version,
-        string Transport = "", string RelayWebSocketUrl = "", string TicketEndpoint = "", FrevMeet? Meeting = null);
+        string Transport = "", string RelayWebSocketUrl = "", string TicketEndpoint = "", FrevMeet? Meeting = null,
+        IntegrationPauses? Paused = null);
     private sealed record Credentials(string Secret);
+
+    // Interview views poll frequently. Share only the non-sensitive pause flags for a few seconds.
+    private sealed record CachedFlags(IntegrationPauses Pauses, long Until);
+    private volatile CachedFlags? recent;
+    internal async Task<IntegrationPauses> PausesAsync(CancellationToken ct)
+    {
+        var cached = recent;
+        if (cached != null && cached.Until > Environment.TickCount64) return cached.Pauses;
+        var flags = (await ReadAsync(ct))?.Paused ?? new();
+        Interlocked.CompareExchange(ref recent, new(flags, Environment.TickCount64 + 5000), cached);
+        return recent!.Pauses;
+    }
 
     private MySqlConnection Connection() => new(configuration.GetConnectionString("Default"));
 
@@ -46,6 +62,7 @@ public sealed class FrevMeetSettingsStore(IConfiguration configuration, Portable
         var options = InternalInterviewOptions.Read(configuration);
         if (saved is null) return options;
         options.MeetingRelay = saved.Meeting ?? options.MeetingRelay;
+        options.Paused = saved.Paused ?? new();
         if (saved.Transport is DevSetuRelay.Name or DevSetuRelay.LegacyName)
             options.SupportRelay = new(saved.RelayWebSocketUrl, saved.TicketEndpoint);
         if (saved.Credentials.Length > 0)
@@ -62,20 +79,28 @@ public sealed class FrevMeetSettingsStore(IConfiguration configuration, Portable
         try { return Resolve(await ReadAsync(ct)); }
         catch (Exception ex) when (ex is MySqlException or JsonException or InvalidOperationException)
         {
-            throw new InternalInterviewException(503, "FrevMeet settings are unavailable. Check Security → Integrations → FrevMeet.");
+            throw new InternalInterviewException(503, "FrevMeet settings are unavailable. Check Security → Integrations → AI Integration → FrevMeet.");
         }
     }
 
     private FrevMeetSettingsView View(Stored? saved)
     {
         var options = Resolve(saved);
+        var desk = options.SupportRelay ?? DevSetuRelay.Defaults(configuration);
         return new(saved?.Version ?? "", saved?.Credentials.Length > 0,
-            options.RelaySecret.Length >= 32, options.SupportRelay?.WebSocketUrl ?? DevSetuRelay.DefaultSocket,
-            options.SupportRelay?.TicketEndpoint ?? DevSetuRelay.DefaultTicket, options.MeetingRelay ?? new(),
-            saved?.Transport is DevSetuRelay.Name or DevSetuRelay.LegacyName);
+            options.RelaySecret.Length >= 32, desk.WebSocketUrl, desk.TicketEndpoint,
+            options.MeetingRelay ?? FrevMeet.Defaults(configuration),
+            saved?.Transport is DevSetuRelay.Name or DevSetuRelay.LegacyName, saved?.Meeting != null,
+            options.SupportRelay != null, options.Paused);
     }
 
     internal async Task<FrevMeetSettingsView> GetAsync(CancellationToken ct) => View(await ReadAsync(ct));
+
+    internal async Task<(FrevMeetSettingsView, InternalInterviewOptions)> SnapshotAsync(CancellationToken ct)
+    {
+        var saved = await ReadAsync(ct);
+        return (View(saved), Resolve(saved));
+    }
 
     internal async Task<FrevMeetSettingsView> ChangeAsync(AuthUser user, string method, string version,
         FrevMeetSettingsInput? input, CancellationToken ct)
@@ -93,7 +118,7 @@ public sealed class FrevMeetSettingsStore(IConfiguration configuration, Portable
             throw new InternalInterviewException(409, "FrevMeet settings changed. Refresh before saving again.");
 
         Stored? next = null;
-        if (method == "DELETE" && previous is { Meeting: null, Credentials.Length: 0 })
+        if (method == "DELETE" && previous is { Meeting: null, Credentials.Length: 0, Paused: null })
         {
             await db.ExecuteAsync(new CommandDefinition("DELETE FROM modulesettings WHERE client_id=0 AND ModuleCode=@Code",
                 new { Code }, tx, cancellationToken: ct));
@@ -117,15 +142,29 @@ public sealed class FrevMeetSettingsStore(IConfiguration configuration, Portable
                 before = View(previous), after
             }) }, tx, cancellationToken: ct));
         await tx.CommitAsync(ct);
+        recent = new(after.Paused, Environment.TickCount64 + 5000);
         return after;
     }
 
     private Stored BuildSettings(Stored? previous, FrevMeetSettingsInput input)
     {
+        var row = (previous ?? new Stored("", "")) with { Version = Guid.NewGuid().ToString("N") };
+        if (input.Transport == "pauses" && input.Paused != null)
+            return row with { Paused = input.Paused == new IntegrationPauses() ? null : input.Paused };
+        if (input.Transport == "meeting-defaults") return row with { Meeting = null };
+        if (input.Transport == "gateway-defaults")
+        {
+            // Only the deployment can set the trusted origin. Move both overrides together.
+            var desk = DevSetuRelay.Defaults(configuration);
+            desk.ValidateEndpoints(configuration);
+            if (row.Meeting != null) row = row with { Meeting = FrevMeet.Defaults(configuration, row.Meeting.Scope) };
+            return row.Transport is DevSetuRelay.Name or DevSetuRelay.LegacyName
+                ? row with { RelayWebSocketUrl = desk.WebSocketUrl, TicketEndpoint = desk.TicketEndpoint } : row;
+        }
         if (input.Transport == FrevMeet.Name && input.Meeting is { } meeting)
         {
             meeting.Validate(configuration, Resolve(previous).RelaySecret);
-            return (previous ?? new Stored("", "")) with { Meeting = meeting, Version = Guid.NewGuid().ToString("N") };
+            return row with { Meeting = meeting };
         }
         if (input.Transport != DevSetuRelay.Name)
             throw new InternalInterviewException(400, "Select the FrevDesk relay.");
@@ -134,8 +173,8 @@ public sealed class FrevMeetSettingsStore(IConfiguration configuration, Portable
         if (!ValidUrl(socket, "wss") || !ValidUrl(api, "https"))
             throw new InternalInterviewException(400, "Enter WSS and HTTPS endpoints without credentials, query strings or fragments.");
         new DevSetuRelay(socket, api).ValidateEndpoints(configuration);
-        return (previous ?? new Stored("", "")) with {
-            Transport = DevSetuRelay.Name, RelayWebSocketUrl = socket, TicketEndpoint = api, Version = Guid.NewGuid().ToString("N")
+        return row with {
+            Transport = DevSetuRelay.Name, RelayWebSocketUrl = socket, TicketEndpoint = api
         };
     }
 }

@@ -24,10 +24,23 @@ internal sealed record DevSetuRelay(string WebSocketUrl, string TicketEndpoint)
     internal const string DefaultTicket = DefaultOrigin + "/devsetu/v1/voice-relay/ticket";
     internal const string DefaultSocket = "wss://tserver2.eeslindia.org/devsetu/v1/voice-relay/ws";
 
+    internal static string Origin(IConfiguration config) =>
+        config["InternalInterviews:DevSetuTicketOrigin"]?.TrimEnd('/') ?? DefaultOrigin;
+
+    internal static DevSetuRelay Defaults(IConfiguration config, bool meeting = false)
+    {
+        var origin = Origin(config);
+        if (!Uri.TryCreate(origin, UriKind.Absolute, out var uri) || uri.Scheme != "https"
+            || uri.UserInfo != "" || !uri.GetLeftPart(UriPartial.Authority).Equals(origin, StringComparison.OrdinalIgnoreCase))
+            return new("", "");
+        var path = meeting ? "/devsetu/v1/frevmeet/" : "/devsetu/v1/voice-relay/";
+        return new("wss://" + uri.Authority + path + "ws", origin + path + (meeting ? "control" : "ticket"));
+    }
+
     // A portal URL edit must never send the issuer credential to an untrusted host.
     internal void ValidateEndpoints(IConfiguration configuration)
     {
-        var trusted = configuration["InternalInterviews:DevSetuTicketOrigin"]?.TrimEnd('/') ?? DefaultOrigin;
+        var trusted = Origin(configuration);
         if (!Uri.TryCreate(TicketEndpoint, UriKind.Absolute, out var ticket) || ticket.Scheme != "https"
             || !ticket.GetLeftPart(UriPartial.Authority).Equals(trusted, StringComparison.OrdinalIgnoreCase)
             || !Uri.TryCreate(WebSocketUrl, UriKind.Absolute, out var ws) || ws.Scheme != "wss"
@@ -47,7 +60,6 @@ internal sealed record DevSetuRelay(string WebSocketUrl, string TicketEndpoint)
         string participantId, string origin, CancellationToken ct)
     {
         BrowserOrigin(origin);
-        var signed = HMACSHA256.HashData(Encoding.UTF8.GetBytes(secret), "devsetu-frevone-voice-ticket-v1"u8);
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
         timeout.CancelAfter(TimeSpan.FromSeconds(8));
         try
@@ -55,7 +67,7 @@ internal sealed record DevSetuRelay(string WebSocketUrl, string TicketEndpoint)
             using var request = new HttpRequestMessage(HttpMethod.Post, TicketEndpoint) {
                 Content = JsonContent.Create(new { roomId, participantId, origin })
             };
-            request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", WebEncoders.Base64UrlEncode(signed));
+            request.Headers.Authorization = Authorization(secret);
             using var response = await clients.CreateClient("InternalInterview")
                 .SendAsync(request, HttpCompletionOption.ResponseHeadersRead, timeout.Token);
             if (response.StatusCode == System.Net.HttpStatusCode.Unauthorized)
@@ -76,4 +88,7 @@ internal sealed record DevSetuRelay(string WebSocketUrl, string TicketEndpoint)
         }
         throw new InternalInterviewException(502, "DevSetu did not return a valid voice ticket.");
     }
+
+    internal static AuthenticationHeaderValue Authorization(string secret) => new("Bearer",
+        WebEncoders.Base64UrlEncode(HMACSHA256.HashData(Encoding.UTF8.GetBytes(secret), "devsetu-frevone-voice-ticket-v1"u8)));
 }

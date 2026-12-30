@@ -59,6 +59,7 @@ builder.Services.AddSingleton<InternalInterviewLinks>();
 builder.Services.AddSingleton<MeetingLinks>();
 builder.Services.AddSingleton<InternalInterviewTransport>();
 builder.Services.AddSingleton<FrevMeetSettingsStore>();
+builder.Services.AddSingleton<IntegrationHealth>();
 builder.Services.AddSingleton<IInternalInterviewLanguageModel, InternalInterviewLanguageModel>();
 builder.Services.AddSingleton<InternalInterviewAiService>();
 builder.Services.AddSingleton<InternalInterviewMediaStore>();

@@ -11,11 +11,12 @@ public sealed partial class InternalInterviewTransport(IConfiguration configurat
     private Task<InternalInterviewOptions> OptionsAsync(CancellationToken ct) =>
         settings?.RuntimeAsync(ct) ?? Task.FromResult(Options);
 
-    internal async Task<InternalInterviewOptions> SupportOptionsAsync(CancellationToken ct)
+    internal async Task<InternalInterviewOptions> SupportOptionsAsync(CancellationToken ct, bool admin = false)
     {
         var options = await OptionsAsync(ct);
         Require(!options.DrainMode, "Support calls are paused for maintenance.", 503);
-        Require(options.SupportRelay != null, "Configure the FrevDesk relay in Security → Integrations → FrevMeet.", 503);
+        Require(!(admin ? options.Paused.Admin : options.Paused.Ess), "This calling channel is paused in AI Integration.", 503);
+        Require(options.SupportRelay != null, "Configure the relay in Security → Integrations → AI Integration → FrevDesk calling.", 503);
         options.SupportRelay!.ValidateEndpoints(configuration);
         Require(options.RelaySecret.Length >= 32, "Configure the relay signing secret for FrevDesk.", 503);
         return options;

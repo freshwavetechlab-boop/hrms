@@ -2,9 +2,11 @@
 
 ## Rollout and storage
 
+See [service migration and diagnostics](integration-migration.md) for gateway changes, direct health checks, the source kit and rollback.
+
 Deploy the API, Admin and ESS builds together between calls. Drain old rooms and finish any pending legacy recordings first. The only interview and test room provider is FrevMeet. FrevDesk uses its independent two-person relay. Both use existing HTTPS/WSS on port 443.
 
-1. In **Security → Integrations → FrevMeet**, select **Test meetings and interviews**. The control URL is `https://tserver2.eeslindia.org/devsetu/v1/frevmeet/control` and WebSocket URL is `wss://tserver2.eeslindia.org/devsetu/v1/frevmeet/ws`. Test-only scope disables new interviews. Off disables new rooms. Existing FrevMeet rooms retain their saved endpoints.
+1. In **Security → Integrations → AI Integration → FrevMeet**, select **Test meetings and all interviews**. The control URL is `https://tserver2.eeslindia.org/devsetu/v1/frevmeet/control` and WebSocket URL is `wss://tserver2.eeslindia.org/devsetu/v1/frevmeet/ws`. Test-only scope disables new interviews. Off disables new rooms. Existing FrevMeet rooms retain their saved endpoints.
 2. Keep the effective relay signing value. For new Coolify installations set `InternalInterviews__RelaySecret` on the API at runtime. Existing `InternalInterviews__LiveKitApiSecret` remains a fallback during the rename. Saved encrypted portal credentials keep precedence and the existing integration row stays in place. Never rotate the value without coordinating both relay verifiers. The retired server URL, API URL, API key, webhook flag and egress settings are unused.
 3. For optional room capture implement the [DevSetu handoff](frevmeet-capture-handoff.md) on the relay. Without this upgrade keep both room options off. Ordinary interviews and consented FrevoPilot answer clips work independently. The speech-only Compose example is optional for sites without a speech service.
 4. For MP4 recording mount a persistent private volume into every API worker and replica, for example `/data/frevmeet-recordings`. Set `InternalInterviews__RecordingDirectory` to its absolute container path. Create the directory first, grant the API read/write/delete and exclude it from public file serving. Keep an existing private mount in place for older replays. Monitor storage and quotas. Transcript-only rooms need no recording volume.
@@ -16,7 +18,7 @@ The panel can use **Interview report → Meeting review** or **AI evaluation rep
 
 ### FrevMeet voice interviews
 
-For new AI or Hybrid rooms select **Security → Integrations → FrevMeet → Test meetings and interviews (Human, AI, Hybrid)**. The relay is selected when the session starts. Existing live rooms keep their transport.
+For new AI or Hybrid rooms select **Security → Integrations → AI Integration → FrevMeet → Test meetings and all interviews**. The relay is selected when the session starts. Existing live rooms keep their transport.
 
 #### Prepare questions for a round
 
@@ -119,7 +121,7 @@ Preserve the existing `AttachmentStorage__DataProtectionKeyPath` across API rest
 
 ### FrevDesk voice relay
 
-In **Security → Integrations → FrevMeet**, save the FrevDesk endpoints. Removing the FrevDesk override preserves meeting settings and the encrypted signing secret.
+In **Security → Integrations → AI Integration → FrevMeet**, save the FrevDesk endpoints. Removing the FrevDesk override preserves meeting settings and the encrypted signing secret.
 
 | Field | Server20 value |
 | --- | --- |

@@ -7,8 +7,11 @@ public static class InternalInterviewEndpoints
 {
     public static void MapInternalInterviews(this WebApplication app)
     {
-        object Describe(InterviewAccess access) => View(access, InternalInterviewRuntimeState.Read(app.Configuration).Draining,
-            InternalInterviewSpeechService.Configured(app.Configuration));
+        var settings = app.Services.GetService<FrevMeetSettingsStore>();
+        async Task<bool> SpeechAvailable() => InternalInterviewSpeechService.Configured(app.Configuration)
+            && (settings == null || !(await settings.PausesAsync(default)).Speech);
+        async Task<object> Describe(InterviewAccess access) => View(access, InternalInterviewRuntimeState.Read(app.Configuration).Draining,
+            await SpeechAvailable());
         var admin = app.MapGroup("/api/recruitment/internal-interviews").AddEndpointFilter<InternalInterviewFilter>();
         var candidate = app.MapGroup("/api/public/internal-interviews").AddEndpointFilter<InternalInterviewFilter>();
         TestMeetingEndpoints.Map(admin, candidate, app.Configuration);
@@ -60,12 +63,12 @@ public static class InternalInterviewEndpoints
             var bytes = await speech.SendAsync(id, "synthesize", content, language, ct);
             return Results.Bytes(bytes, "audio/wav");
         });
-        admin.MapGet("/capabilities", (HttpContext context) =>
+        admin.MapGet("/capabilities", async (HttpContext context) =>
         {
             var user = User(context);
             return InternalInterviewPolicy.CanManage(user) || InternalInterviewPolicy.Has(user, "recruitment.interview.panel")
                 ? Results.Ok(new { enabled = true, canManage = InternalInterviewPolicy.CanManage(user),
-                    speechEnabled = InternalInterviewSpeechService.Configured(app.Configuration),
+                    speechEnabled = await SpeechAvailable(),
                     acceptingNewSessions = InternalInterviewRuntimeState.Read(app.Configuration).AcceptingNewSessions }) : Results.StatusCode(403);
         });
         admin.MapGet("/{id:long}/context", async (long id, InternalInterviewRepository repository, HttpContext context) =>
@@ -98,13 +101,13 @@ public static class InternalInterviewEndpoints
         admin.MapPost("/{id:long}/configuration", async (long id, InterviewRoomRequest request, InternalInterviewRepository repository, HttpContext context) =>
         {
             await repository.ConfigureAsync(id, request, User(context));
-            return Results.Ok(Describe(await repository.AccessAsync(id, User(context))));
+            return Results.Ok(await Describe(await repository.AccessAsync(id, User(context))));
         });
-        admin.MapGet("/{id:long}", async (long id, InternalInterviewRepository repository, HttpContext context) => Results.Ok(Describe(await repository.AccessAsync(id, User(context)))));
+        admin.MapGet("/{id:long}", async (long id, InternalInterviewRepository repository, HttpContext context) => Results.Ok(await Describe(await repository.AccessAsync(id, User(context)))));
         admin.MapPost("/{id:long}/schedule-reset", async (long id, InterviewScheduleReset request, InternalInterviewRepository repository, HttpContext context) =>
         {
             await repository.ResetUnstartedScheduleAsync(id, request.Revision, User(context));
-            return Results.Ok(Describe(await repository.AccessAsync(id, User(context))));
+            return Results.Ok(await Describe(await repository.AccessAsync(id, User(context))));
         });
         admin.MapPost("/{id:long}/candidate-link", async (long id, [Microsoft.AspNetCore.Mvc.FromServices] InternalInterviewInvitationService invitations, HttpContext context) =>
         {
@@ -127,7 +130,7 @@ public static class InternalInterviewEndpoints
         {
             var session = await repository.CommandAsync(id, request, User(context));
             await repository.ReconcileMediaAsync(id, transport, media, ct);
-            return Results.Ok(Describe(await repository.AccessAsync(id, User(context))));
+            return Results.Ok(await Describe(await repository.AccessAsync(id, User(context))));
         });
         admin.MapGet("/{id:long}/events", async (long id, long? after, InternalInterviewRepository repository, HttpContext context) =>
             Results.Ok(await repository.EventsAsync(await repository.AccessAsync(id, User(context)), after ?? 0)));
@@ -185,24 +188,24 @@ public static class InternalInterviewEndpoints
         });
 
         candidate.MapGet("/{id:long}", async (long id, InternalInterviewRepository repository, InternalInterviewLinks links, HttpContext context) =>
-            Results.Ok(Describe(await CandidateAccess(id, repository, links, context))));
+            Results.Ok(await Describe(await CandidateAccess(id, repository, links, context))));
         candidate.MapPost("/{id:long}/consent", async (long id, InterviewConsent request, InternalInterviewRepository repository, InternalInterviewLinks links, HttpContext context) =>
         {
             await repository.ConsentAsync(await CandidateAccess(id, repository, links, context), request);
-            return Results.Ok(Describe(await CandidateAccess(id, repository, links, context)));
+            return Results.Ok(await Describe(await CandidateAccess(id, repository, links, context)));
         });
         candidate.MapGet("/{id:long}/events", async (long id, long? after, InternalInterviewRepository repository, InternalInterviewLinks links, HttpContext context) =>
             Results.Ok(await repository.EventsAsync(await CandidateAccess(id, repository, links, context), after ?? 0)));
         candidate.MapPost("/{id:long}/question-access", async (long id, QuestionAccess request, InternalInterviewRepository repository, InternalInterviewLinks links, HttpContext context) =>
         {
             await repository.AnswerQuestionRequestAsync(await CandidateAccess(id, repository, links, context), request);
-            return Results.Ok(Describe(await CandidateAccess(id, repository, links, context)));
+            return Results.Ok(await Describe(await CandidateAccess(id, repository, links, context)));
         });
         admin.MapPost("/{id:long}/extend", async (long id, InterviewExtension request, InternalInterviewRepository repository,
             InternalInterviewTransport transport, HttpContext context, CancellationToken ct) =>
         {
             await repository.ExtendAsync(id, request, User(context), transport, ct);
-            return Results.Ok(Describe(await repository.AccessAsync(id, User(context))));
+            return Results.Ok(await Describe(await repository.AccessAsync(id, User(context))));
         });
         candidate.MapPost("/{id:long}/events", async (long id, InterviewEventInput request, InternalInterviewRepository repository, InternalInterviewLinks links,
             InternalInterviewTransport transport, InternalInterviewMediaStore media, HttpContext context) =>

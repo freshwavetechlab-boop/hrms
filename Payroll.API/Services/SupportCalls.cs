@@ -73,7 +73,7 @@ internal sealed class SupportCalls(ResolveCallTicket resolveTicket, InternalInte
         if (!EssMessagingRepository.CanCallAdmin(user)) return Results.StatusCode(403);
         if (id <= 0 || id == user.Id || await PeerAsync(user, id, ct) is not { } peer)
             return Results.NotFound(new { error = "This admin is not available to call." });
-        var connection = await media.SupportOptionsAsync(ct);
+        var connection = await media.SupportOptionsAsync(ct, admin: true);
         DevSetuRelay.BrowserOrigin(origin);
         return await RingAsync(user, new SupportCallTicket(0, peer.Name, peer.Id), connection, ct, direct: true);
     }

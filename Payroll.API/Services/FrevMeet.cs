@@ -15,6 +15,11 @@ public sealed record FrevMeet(string Scope = "off",
     string ControlUrl = "https://tserver2.eeslindia.org/devsetu/v1/frevmeet/control")
 {
     internal const string Name = "frevmeet";
+    internal static FrevMeet Defaults(IConfiguration config, string scope = "off")
+    {
+        var paths = DevSetuRelay.Defaults(config, meeting: true);
+        return new(scope, paths.WebSocketUrl, paths.TicketEndpoint);
+    }
     internal void Validate(IConfiguration config, string secret)
     {
         Require(Scope is "off" or "test" or "all", "Select a FrevMeet rollout.");
@@ -36,6 +41,8 @@ public sealed record FrevMeet(string Scope = "off",
         var meet = options.MeetingRelay;
         if (meet is null || meet.Scope == "off") return null;
         if (interview is null) return meet;
+        if (options.Paused.Assisted && interview.Mode is "AI" or "Hybrid")
+            throw new InternalInterviewException(409, "New AI and hybrid interview rooms are paused in AI Integration.");
         return meet.Scope == "all" && interview.Mode is "Human" or "AI" or "Hybrid"
             && (interview.Mode == "Human" || interview.TranscriptionEnabled) ? meet : null;
     }
@@ -161,7 +168,7 @@ public sealed partial class InternalInterviewTransport
     {
         Require(end > time.GetUtcNow().UtcDateTime, "This meeting has ended.", 410);
         var meet = FrevMeet.Select(await OptionsAsync(ct))
-            ?? throw new InternalInterviewException(409, "Enable test meetings in Security → Integrations → FrevMeet.");
+            ?? throw new InternalInterviewException(409, "Enable test meetings in Security → Integrations → AI Integration → FrevMeet.");
         await MeetCommandAsync(meet, room, "open", ct, end, 12);
         return meet;
     }

@@ -230,7 +230,7 @@ public sealed partial class InternalInterviewRepository(IConfiguration configura
         {
             var connection = await meetingSettings.RuntimeAsync(default);
             var meet = FrevMeet.Select(connection, request)
-                ?? throw new InternalInterviewException(409, "Enable all interviews in Security → Integrations → FrevMeet.");
+                ?? throw new InternalInterviewException(409, "Enable all interviews in Security → Integrations → AI Integration → FrevMeet.");
             meet.Validate(configuration, connection.RelaySecret);
         }
         if (MeetingCapture.Requested(request) is { } capture)
@@ -350,7 +350,7 @@ public sealed partial class InternalInterviewRepository(IConfiguration configura
         if (command.Action == "start")
         {
             var meet = FrevMeet.Select(connection!, session.Configuration)
-                ?? throw new InternalInterviewException(409, "Enable all interviews in Security → Integrations → FrevMeet.");
+                ?? throw new InternalInterviewException(409, "Enable all interviews in Security → Integrations → AI Integration → FrevMeet.");
             meet.Validate(configuration, connection!.RelaySecret);
             Require(context.PanelUserIds.Count <= 14, "FrevMeet supports at most 15 participants.", 409);
             // Lock the transport for all participants and cleanup, even if the rollout changes.

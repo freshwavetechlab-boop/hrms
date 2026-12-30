@@ -100,6 +100,7 @@ public sealed class FrevMeetSettingsTests
         using var client = new HttpClient { BaseAddress = new Uri(app.Urls.Single()) };
         const string path = "/api/integrations/frevmeet";
         Assert.Equal(HttpStatusCode.Forbidden, (await client.GetAsync(path)).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await client.GetAsync(path + "/health")).StatusCode);
         client.DefaultRequestHeaders.Add("X-Test-Admin", "true");
         Assert.Equal(server, await client.GetFromJsonAsync<FrevMeetSettingsView>(path));
         var relay = new FrevMeetSettingsInput("wss://relay.invalid/media", "", DevSetuRelay.Name, "https://relay.invalid/voice/tickets");
@@ -126,6 +127,19 @@ public sealed class FrevMeetSettingsTests
         Assert.Equal(meet, removed.Meeting);
         Assert.False(removed.HasConnectionOverride);
         await Assert.ThrowsAsync<InternalInterviewException>(() => transport.SupportOptionsAsync(default));
+        var resumed = await store.ChangeAsync(admin, "PUT", removed.Version, relay with { Version = removed.Version }, default);
+        var flags = new IntegrationPauses(Ess: true, Guests: true, Transcript: true);
+        var paused = await store.ChangeAsync(admin, "PUT", resumed.Version,
+            new("", resumed.Version, "pauses", Paused: flags), default);
+        await Assert.ThrowsAsync<InternalInterviewException>(() => transport.SupportOptionsAsync(default));
+        Assert.NotNull((await transport.SupportOptionsAsync(default, admin: true)).SupportRelay);
+        Assert.Equal(flags, await store.PausesAsync(default));
+        var moved = await store.ChangeAsync(admin, "PUT", paused.Version, new("", paused.Version, "gateway-defaults"), default);
+        Assert.Equal("https://relay.invalid/devsetu/v1/voice-relay/ticket", moved.TicketEndpoint);
+        Assert.Equal("all", moved.Meeting.Scope);
+        Assert.Equal(flags, moved.Paused);
+        var reset = await store.ChangeAsync(admin, "DELETE", moved.Version, null, default);
+        Assert.Equal(flags, reset.Paused);
         await db.ExecuteAsync("DELETE FROM modulesettings WHERE ModuleCode='livekit:0'");
     }
 

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { Button, Popconfirm, Space, Tag, Typography } from 'antd'
 import { useAuthSession } from './AuthGate'
 import { getJsonResult, postJson } from '../services/apiClient'
@@ -15,16 +15,35 @@ export default function LocalLlmRuntimeControl({ modelId, endpointUrl, disabled 
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const [settingsOpen, setSettingsOpen] = useState(false)
+  const inFlight = useRef<AbortController | null>(null)
   const refresh = useCallback(async () => {
-    if (!allowed) return
+    if (!allowed || inFlight.current) return
+    const controller = new AbortController()
+    inFlight.current = controller
     setBusy(true); setError('')
     const result = await getJsonResult<Runtime | null>(`/api/integrations/ai/${modelId}/runtime`, null,
-      { loader: false, toast: false, timeoutMs: 30000 })
+      { loader: false, toast: false, timeoutMs: 30000, signal: controller.signal })
+    if (controller.signal.aborted) return
+    inFlight.current = null
     setStatus(result.ok ? result.data : null)
     setError(result.ok ? '' : result.error || 'Unable to check local LLM status.')
     setBusy(false)
-  }, [modelId, endpointUrl, allowed])
-  useEffect(() => { setStatus(null); setError(''); void refresh() }, [refresh])
+  }, [modelId, allowed])
+  useEffect(() => {
+    const initial = window.setTimeout(() => { setStatus(null); setError(''); void refresh() }, 0)
+    return () => {
+      window.clearTimeout(initial)
+      inFlight.current?.abort()
+      inFlight.current = null
+    }
+  }, [refresh, endpointUrl])
+  useEffect(() => {
+    if (disabled || busy || settingsOpen || !allowed) return
+    const poll = () => { if (!document.hidden) void refresh() }
+    const interval = window.setInterval(poll, 45000)
+    document.addEventListener('visibilitychange', poll)
+    return () => { window.clearInterval(interval); document.removeEventListener('visibilitychange', poll) }
+  }, [refresh, disabled, busy, settingsOpen, allowed])
   const start = async () => {
     if (!allowed || busy || !status?.canStart) return
     setBusy(true); setError('')

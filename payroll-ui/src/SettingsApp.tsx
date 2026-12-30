@@ -27,7 +27,6 @@ import SecurityPanel from './components/SecurityPanel'
 import DeleteOperations from './components/DeleteOperations'
 import NotificationSettings from './components/NotificationSettings'
 import AiIntegrationSettings from './components/AiIntegrationSettings'
-import FrevMeetSettings from './components/FrevMeetSettings'
 import AttendanceApiIntegrator from './components/AttendanceApiIntegrator'
 import { recruitmentDashboardAccess } from './utils/recruitmentDashboardAccess'
 import { billingSettingsPages, billingSettingsPath, navigationIsVisible, navigationVisibleRoutes } from './utils/navigationVisibility'
@@ -177,7 +176,7 @@ const surfaceDescriptions: Record<string, string> = {
   'Salary Templates': 'Build reusable salary structures from approved payroll components.',
   'Payslip Templates': 'Configure the presentation and sections used in employee payslips.',
   Notifications: 'Manage delivery channels, templates, rules and message audit visibility.',
-  'AI Integration': 'Configure encrypted, client-scoped AI providers and verify their connection health.',
+  'AI Integration': 'Manage AI models, calling, meetings, speech and service health.',
   'Attendance API Integrator': 'Configure client attendance APIs, field mappings and sync schedules.',
   'Scheduled Jobs': 'Review recurring background jobs, schedules and recent execution status.',
   'Attendance Policies': 'Define attendance rules, shifts and payability behavior by client.',
@@ -293,7 +292,6 @@ const generalSettingsIcons: Partial<Record<SettingsTab, IconName>> = {
   Notifications: 'notification',
   'AI Integration': 'api',
   'Attendance API Integrator': 'api',
-  FrevMeet: 'server',
   'Scheduled Jobs': 'history',
 }
 const employeeMenuIcons: Record<EmployeeTab, IconName> = {
@@ -429,7 +427,7 @@ export default function SettingsApp() {
     ? fromSlug(appSettingsMenus, routeParts[2], 'ESS Settings')
     : null
   const securityAppsTab = routeParts[0] === 'security' && routeParts[1] === 'apps'
-    ? fromSlug(integrationMenus, routeParts[2], 'Notifications') : null
+    ? routeParts[2] === 'frevmeet' ? 'AI Integration' : fromSlug(integrationMenus, routeParts[2], 'Notifications') : null
   const routeModule = (() : ModuleCode => {
     if (routeParts[0] === 'pay-runs' || routeParts[0] === 'payroll') return 'Payroll'
     if (routeParts[0] === 'attendance') return 'LeaveAttendance'
@@ -774,7 +772,7 @@ export default function SettingsApp() {
     if (parts[0] === 'settings') {
       if (billingSettingsRoute && !canManageBilling) { navigate('/dashboard', { replace: true }); return }
       if (billingOnly && parts[1] !== 'client-billing-configuration') { navigate('/settings/client-billing-configuration', { replace: true }); return }
-      if (integrationMenus.some(item => slug(item) === parts[1])) {
+      if (parts[1] === 'frevmeet' || integrationMenus.some(item => slug(item) === parts[1])) {
         navigate(canManageApps ? `/security/apps/${parts[1]}${routeLocation.search}` : '/dashboard', { replace: true })
         return
       }
@@ -1040,8 +1038,7 @@ export default function SettingsApp() {
     if (mainModule === 'Dashboard') return isExcelDashboard ? <ExcelPayslipDashboard /> : <DashboardPage view={dashboardView} />
     if (mainModule === 'Security' && securityAppsTab) {
       if (!canManageApps) return <DashboardPage view={dashboardView} />
-      if (securityAppsTab === 'FrevMeet') return <FrevMeetSettings />
-      if (securityAppsTab === 'AI Integration') return <AiIntegrationSettings />
+      if (securityAppsTab === 'AI Integration') return <AiIntegrationSettings key={routeParts[2]} openMeet={routeParts[2] === 'frevmeet'} />
       if (securityAppsTab === 'Attendance API Integrator') return <AttendanceApiIntegrator />
       return <NotificationSettings />
     }
@@ -1071,7 +1068,6 @@ export default function SettingsApp() {
 
   const pageWorkspace = showMyTasks || isProfile ? undefined
     : mainModule === 'Security' && securityAppsTab === 'Attendance API Integrator' ? 'attendance-adapters'
-    : mainModule === 'Security' && securityAppsTab === 'FrevMeet' ? 'frevmeet'
     : mainModule === 'Security' && !securityAppsTab && !securityAppSettingsTab ? 'security'
     : mainModule === 'Workflows' && (workflowTab === 'Workflow Setup' || workflowTab === 'API Catalog' || workflowTab === 'Department Head Assignments') ? 'workflows'
     : billingSettingsRoute && billingChild === billingSettingsPages[1] ? 'billing-template'

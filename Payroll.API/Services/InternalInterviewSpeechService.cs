@@ -6,7 +6,8 @@ using static Payroll.API.Services.InternalInterviewPolicy;
 
 namespace Payroll.API.Services;
 
-public sealed class InternalInterviewSpeechService(IConfiguration configuration, IHttpClientFactory clients, EngineRuntimeMonitor monitor) : IDisposable
+public sealed class InternalInterviewSpeechService(IConfiguration configuration, IHttpClientFactory clients, EngineRuntimeMonitor monitor,
+    FrevMeetSettingsStore? settings = null) : IDisposable
 {
     private readonly SemaphoreSlim admission = new(2, 2);
     private readonly MemoryCache rateWindows = new(new MemoryCacheOptions { SizeLimit = 1024 });
@@ -22,6 +23,12 @@ public sealed class InternalInterviewSpeechService(IConfiguration configuration,
         && key is { Length: >= 32 } && !string.IsNullOrWhiteSpace(key);
     public void RequireEnabled() => Require(configuration.GetValue("InternalInterviews:SpeechEnabled", false),
         "STT/TTS is disabled. Video calls and consented typed answers remain available.", 503);
+
+    private async Task RequireNotPausedAsync(CancellationToken ct)
+    {
+        Require(settings == null || !(await settings.PausesAsync(ct)).Speech,
+            "FrevSpeech is paused. You can still type answers.", 503);
+    }
 
     // Older FrevSpeech reads only text. Keep delivery hints separate from the
     // spoken words and derive them from the authorised turn, never from user input.
@@ -45,6 +52,7 @@ public sealed class InternalInterviewSpeechService(IConfiguration configuration,
     internal async Task<string> ClarificationAsync(InternalInterviewEvent turn, string language, InternalInterviewAiService? ai, CancellationToken ct)
     {
         RequireEnabled();
+        await RequireNotPausedAsync(ct);
         var key = ("clarify", turn.InterviewId, turn.Id);
         Task<string> pending;
         lock (gate)
@@ -68,6 +76,7 @@ public sealed class InternalInterviewSpeechService(IConfiguration configuration,
     public async Task<byte[]> SendAsync(long interviewId, string operation, HttpContent content, string language, CancellationToken ct)
     {
         RequireEnabled();
+        await RequireNotPausedAsync(ct);
         Require(operation is "transcribe" or "synthesize" && language is "en" or "hi", "Unsupported speech request.");
         var options = configuration.GetSection("InternalInterviews").Get<InternalInterviewOptions>() ?? new();
         Require(ValidEndpoint(options.SpeechBaseUrl, options.SpeechApiKey, out var endpoint),

@@ -25,6 +25,9 @@ internal static class FrevMeetSettingsEndpoints
             }
         });
         routes.MapGet("", (FrevMeetSettingsStore store, CancellationToken ct) => store.GetAsync(ct));
+        routes.MapGet("/health", (FrevMeetSettingsStore store, HttpContext http, CancellationToken ct) =>
+            http.RequestServices.GetRequiredService<IntegrationHealth>().GetAsync(store,
+                http.Request.Headers.Origin.FirstOrDefault() ?? http.Request.Headers.Referer.FirstOrDefault(), ct));
         routes.MapPost("", Save);
         routes.MapPut("", Save);
         routes.MapDelete("", (FrevMeetSettingsStore store, HttpContext http, string version, CancellationToken ct) =>

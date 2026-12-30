@@ -40,6 +40,8 @@ public sealed partial class InternalInterviewRepository
         }
         var now = Now;
         var invite = InterviewGuestLobby.Validate(context, session, ticket, now);
+        if (command.Action is "ask" or "join" && meetingSettings != null)
+            Require(!(await meetingSettings.PausesAsync(ct)).Guests, "Guest joining is paused by the administrator.", 409);
         var lobby = await ReadLobbyAsync(db, session, tx);
         var actor = user is null ? ticket!.Seat ?? "" : InterviewGuestLobby.Panel(user.Id);
         if (ticket?.Seat is not null) Require(lobby.Seats.ContainsKey(actor), "This guest request is unavailable.", 410);
