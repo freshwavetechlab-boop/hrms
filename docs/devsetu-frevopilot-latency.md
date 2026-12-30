@@ -1,5 +1,19 @@
 # FrevoPilot hiring prompts on EESL Server100
 
+## FrevOne pilot
+
+The API can request a shorter response for a structured role with explicit duties, a supported skill-only requirement, or separately labelled ATS criteria. This is off by default. It uses the existing local integration, authentication, quotas and single generation slot. The browser cannot opt a client in.
+
+For a staging trial after approval, verify the intended Test client ID in that environment. If it is 51, set `FrevoPilot__CompactHiringClients__51=true` in the **API runtime** and redeploy the API. Remove that variable or set it to `false` and restart the API to restore the original prompts for that client. No schema, frontend or Server100 change is required for this pilot.
+
+1. Confirm a client outside the pilot still gets the original prompts. For the Test client, exercise both Windows and Q with typed and dictated briefs. Save drafts only. Check the title, department, work location, headcount, years, pay units, duties, mandatory and preferred skills, and both cutoffs. Check manual entry, template reuse and one-click creation separately.
+2. Compare unseen Hindi and English briefs with an HR reviewer. Check that a title alone, unfamiliar language, extra workplace conditions, contradictory criteria and combined job/ATS instructions use the full prompt. An invalid compact response must leave the card unchanged and must not launch a second generation.
+3. Measure the public path with the mobile and desktop UI. Report warm JD and ATS times separately, including p50, p95, errors and busy responses. Measure cold startup and speech overlap separately. Check cancellation and that an extra request respects the existing busy response. Keep the pilot off for other clients until quality and latency have been verified.
+
+The isolated Server100 results (mixed median 4.24 s and p95 10.57 s) are a reference for the specific benchmark set. They exclude live network and application overhead and do not establish a production response time.
+
+## Original Server100 measurement request
+
 Measure and tune the existing local FrevoPilot inference service for short job, hiring request and ATS instructions. Aim for an end-to-end median of 10 seconds and a 95th percentile of 15 seconds or less on a warm, available server. Report actual numbers and any capacity limits. FrevOne still uses the configured local model for every brief.
 
 ## Scope

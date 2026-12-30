@@ -69,11 +69,13 @@ public sealed partial class RecruitmentQuickRepository
     }
 
     internal static async Task<Dictionary<string, object>> SuggestRoleAsync(int clientId, QuickRolePrompt request,
-        AuthUser user, RecruitmentAiScoringService ai, CancellationToken ct)
+        AuthUser user, IConfiguration configuration,
+        Func<string, string, CancellationToken, Task<(JsonElement Payload, string Model)>> generate, CancellationToken ct)
     {
         RequireAccess(clientId, user);
         if (string.IsNullOrWhiteSpace(request.Brief) || request.Brief.Length > 2000)
             throw new InvalidOperationException("Describe one role in up to 2,000 characters.");
+        ct.ThrowIfCancellationRequested();
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
         // A short queue wait is independent of the model deadline. Don't cancel a running
         // inference just to release the UI, since that triggers a shared CPU cooldown.
@@ -81,10 +83,19 @@ public sealed partial class RecruitmentQuickRepository
         try
         {
             var brief = request.Brief.Trim();
+            // Decide before inference. Never send a second request to repair or replace a failed answer.
+            if (bool.TryParse(configuration[$"FrevoPilot:CompactHiringClients:{clientId}"], out var enabled) && enabled
+                && CompactHiring.Prepare(request, brief) is { } compact)
+            {
+                var answer = await generate(compact.Prompt, compact.Instruction, deadline.Token);
+                deadline.Token.ThrowIfCancellationRequested();
+                return compact.Compose(answer.Payload) ?? throw new LocalLlmException("InvalidResponse",
+                    "FrevoPilot could not verify the draft against your brief. Review the details and try again.");
+            }
             var prompt = request.AtsOnly && request.RoleTitle is { Length: > 0 and <= 180 }
                 ? JsonSerializer.Serialize(new { role = request.RoleTitle, criteria = brief }) : brief;
             var instruction = request.AtsOnly ? AtsInstruction : RolePrompt(brief);
-            var response = await ai.GenerateAgenticSuggestionsAsync(prompt, instruction, deadline.Token, localOnly: true);
+            var response = await generate(prompt, instruction, deadline.Token);
             return ReadRoleSuggestion(response.Payload, brief);
         }
         catch (LocalLlmException e) when (!ct.IsCancellationRequested)
