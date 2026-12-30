@@ -1,0 +1,75 @@
+# Separate HRMS resource. The API and this service share an existing private Docker network.
+name: frevo-hrms-whatsapp
+services:
+  hrms-openwa:
+    image: ghcr.io/rmyndharis/openwa:0.30.0@sha256:c80d3d96f3e3c4f5e772c76b6fb8c3094b6176e10dcce75188b0cc1d25d670de
+    restart: unless-stopped
+    stop_grace_period: 90s
+    networks:
+      hrms-api:
+        aliases:
+          - hrms-openwa
+    environment:
+      NODE_ENV: production
+      PORT: "2785"
+      API_MASTER_KEY: "${OpenWA__ApiKey:?Set a dedicated HRMS WhatsApp key}"
+      API_KEY_PEPPER: "${HRMS_WHATSAPP_PEPPER:?Set a separate persistent HRMS key pepper}"
+      ALLOW_DEV_API_KEY: "false"
+      SERVE_DASHBOARD: "false"
+      ENABLE_SWAGGER: "false"
+      LOG_LEVEL: warn
+      DATABASE_TYPE: sqlite
+      DATABASE_NAME: /app/data/openwa.sqlite
+      MAIN_DATABASE_NAME: /app/data/main.sqlite
+      DATABASE_SYNCHRONIZE: "false"
+      MAIN_DATABASE_SYNCHRONIZE: "false"
+      ENGINE_TYPE: whatsapp-web.js
+      SESSION_DATA_PATH: /app/data/sessions
+      STORAGE_TYPE: local
+      STORAGE_LOCAL_PATH: /app/data/media
+      AUTO_START_SESSIONS: "true"
+      MAX_CONCURRENT_SESSIONS: "${HRMS_WHATSAPP_SESSIONS:-1}"
+      STATUS_SEED_ON_READY: "false"
+      PUPPETEER_HEADLESS: "true"
+      PUPPETEER_ARGS: "--no-sandbox,--disable-setuid-sandbox,--disable-dev-shm-usage,--disable-gpu,--disable-quic"
+      REDIS_ENABLED: "false"
+      QUEUE_ENABLED: "false"
+      CACHE_ENABLED: "false"
+      MEDIA_CONVERSION_ENABLED: "true"
+      BODY_SIZE_LIMIT: 75mb
+      POSTGRES_BUILTIN: "false"
+      REDIS_BUILTIN: "false"
+      MINIO_BUILTIN: "false"
+      HOME: /tmp
+    volumes:
+      - whatsapp-state:/app/data
+    read_only: true
+    tmpfs:
+      - /tmp:size=512m,mode=1777
+    security_opt:
+      - no-new-privileges:true
+    cap_drop: [ALL]
+    cap_add: [CHOWN, DAC_OVERRIDE, FOWNER, KILL, SETGID, SETUID]
+    shm_size: 256m
+    mem_limit: "${HRMS_WHATSAPP_MEMORY:-2g}"
+    pids_limit: 512
+    healthcheck:
+      test: ["CMD", "curl", "--fail", "--silent", "--max-time", "8", "http://127.0.0.1:2785/api/health/ready"]
+      interval: 30s
+      timeout: 10s
+      start_period: 90s
+      retries: 3
+    logging:
+      driver: json-file
+      options:
+        max-size: 10m
+        max-file: "3"
+
+networks:
+  hrms-api:
+    external: true
+    name: "${HRMS_API_NETWORK:?Set the private Docker network used by Payroll.API}"
+
+volumes:
+  whatsapp-state:
+    name: "${HRMS_WHATSAPP_VOLUME:-frevo-hrms-whatsapp-state}"

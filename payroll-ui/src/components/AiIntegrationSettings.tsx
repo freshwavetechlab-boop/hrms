@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useEffect, useState } from 'react'
 import {
   ApiOutlined,
   CheckCircleFilled,
@@ -59,15 +59,19 @@ export default function AiIntegrationSettings() {
   const [activatingId, setActivatingId] = useState(0)
   const [switching, setSwitching] = useState(false)
 
-  const load = useCallback(async () => {
+  const load = async () => {
     const response = await getAiIntegration()
     setPool(response)
     return response
-  }, [])
+  }
 
   useEffect(() => {
-    void load().finally(() => setLoading(false))
-  }, [load])
+    let current = true
+    void getAiIntegration().then(response => {
+      if (current) setPool(response)
+    }).finally(() => { if (current) setLoading(false) })
+    return () => { current = false }
+  }, [])
 
   const nextPriority = (models = pool.models) => (models.length ? models[models.length - 1].priority : 90) + 10
   const resetEditor = (models = pool.models) => setEditor({ ...emptyAiIntegration(), priority: nextPriority(models) })
@@ -91,7 +95,8 @@ export default function AiIntegrationSettings() {
   const save = async () => {
     setSaving(true)
     try {
-      const response = await saveAiIntegration({ ...editor, isActive: editor.enableAiScoring })
+      // The API preserves the current primary. A stale editor must not undo a later Make active action.
+      const response = await saveAiIntegration({ ...editor, isActive: editor.enableAiScoring, isPrimary: false })
       if (response.ok && response.data) {
         const refreshed = await load()
         resetEditor(refreshed.models)
@@ -154,7 +159,7 @@ export default function AiIntegrationSettings() {
     }
   }
 
-  const columns = useMemo<ColumnsType<RecruitmentAiScoringSettings>>(() => [
+  const columns: ColumnsType<RecruitmentAiScoringSettings> = [
     {
       title: 'Provider & model',
       key: 'model',
@@ -243,7 +248,7 @@ export default function AiIntegrationSettings() {
         </Popconfirm>
       </Space>,
     },
-  ], [testingId, activatingId, saving, editor.id, pool.models])
+  ]
 
   const localProvider = editor.providerCode === 'LocalOpenAICompatible'
   const hasCustomEndpoint = localProvider || editor.providerCode === 'OpenAICompatible'
@@ -272,7 +277,7 @@ export default function AiIntegrationSettings() {
         showIcon
         icon={<SafetyCertificateOutlined />}
         message="One reusable AI pool for Frevo"
-        description="The active model is tried first. With Auto Switch enabled, quota, timeout or provider failures continue on the next enabled model. Keys stay encrypted and never return to the browser."
+        description="FrevoPilot interviews use the ACTIVE model for each new request, including job details, relevant profile excerpts and open-ended answers. Choosing a cloud model sends this content to that provider. Interviews do not retry with a different provider. Other AI tasks can use Auto Switch."
         style={{ marginBottom: 16 }}
       />
       {pool.models.some(model => model.credentialStatus === 'Unreadable') && <Alert
@@ -307,7 +312,7 @@ export default function AiIntegrationSettings() {
             type="warning"
             showIcon
             message="Local LLM pilot — opt in when ready"
-            description="This provider can be made active for resume parsing, JD extraction, ATS AI analysis and FrevoPilot. Responses are currently capped at 256 output tokens. Long documents or dashboard requests may exceed input/output capacity; an incomplete or failed response is not a valid result. Save and test first, then choose Make active in Saved models to enable and activate it together. Deploy the latest backend to all API/worker instances before activating a shared configuration. Cloud fallback is used only when Auto Switch is enabled and cloud models are enabled. API keys use the same encrypted storage."
+            description="Save and test first, then choose Make active in Saved models. This selects the local model for résumé and JD parsing, ATS analysis and FrevoPilot interviews across the shared installation. Local responses are capped at 256 output tokens. Long documents may exceed capacity. Interviews use only the active model on each request. Other tasks can change the active model through Auto Switch."
             style={{ marginBottom: 16 }}
           />}
           <Row justify="space-between" align="middle" gutter={[16, 12]}>

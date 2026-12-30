@@ -1,0 +1,31 @@
+.studio-edit .iq-options, .studio-preview .iq-preview {
+  min-width: 0; padding: 0; margin-inline: 0; border: 0; font-size: 13px; color: var(--q-ink);
+}
+.iq-options legend, .iq-preview legend {
+  color: inherit; font: inherit; font-weight: 650; padding: 0; margin: 0; border: 0;
+}
+.iq-option { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: start; gap: 10px; margin-top: 8px; }
+.iq-options > small { display: block; margin-top: 6px; }
+.iq-options .iq-option label, .studio-preview .iq-preview label {
+  display: flex; flex-direction: row; align-items: center; gap: 8px; min-height: 38px;
+  color: inherit; font-weight: 650; cursor: pointer;
+}
+.iq-option input[type=radio], .studio-preview input[type=radio] {
+  width: 17px; height: 17px; flex: none; margin: 0; accent-color: var(--q-accent, #006cba);
+}
+.studio-edit .iq-type select, .studio-edit .iq-option textarea {
+  border: 1px solid var(--q-line); border-radius: 10px; padding: 8px 10px;
+  background: var(--q-editor-control); color: inherit; font: inherit; font-size: 14px; font-weight: 400;
+  resize: vertical; min-width: 0; max-width: 100%;
+}
+.studio-edit .iq-type select { cursor: pointer; resize: none; }
+.iq-option textarea { field-sizing: content; max-height: 160px; }
+.studio-edit :is(.iq-option textarea, .iq-type select):focus-visible {
+  border-color: var(--q-accent); outline: 2px solid var(--q-soft);
+}
+.studio-preview .iq-preview { max-width: 620px; margin: 0 auto 24px; text-align: left; }
+.studio-preview .iq-preview label {
+  margin-top: 8px; padding: 10px 14px; border: 1px solid var(--q-line); border-radius: 12px;
+  font-size: 15px; font-weight: 450; overflow-wrap: anywhere; white-space: pre-wrap;
+}
+.studio-preview .iq-preview label:has(:checked) { background: var(--q-soft); border-color: var(--q-accent); }

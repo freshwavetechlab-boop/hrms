@@ -104,13 +104,15 @@ export const overrideApplicationScore = (scoreId: number, score: number, reason:
   `/api/recruitment/application-scores/${scoreId}/override`, { score, reason, ...(keepCurrentStage ? { keepCurrentStage } : {}) },
   null as RecruitmentApplicationScore | null, { successMessage: 'ATS score override saved.' })
 export const getInterviews = (clientId = 0, options?: ApiOptions) => getJson<RecruitmentInterview[]>(`/api/recruitment/interviews${clientId ? `?clientId=${clientId}` : ''}`, [], options)
-export type RecruitmentInterviewsPage = { groupedByApplication?: boolean; rows: RecruitmentInterview[]; total: number; page: number; pageSize: number; statuses: string[] }
-export const getInterviewsPage = async (query: { clientId: number; groupByApplication?: boolean; page?: number; pageSize?: number; search?: string; status?: string }, options?: ApiOptions): Promise<ApiResult<RecruitmentInterviewsPage | null>> => {
+export type RecruitmentInterviewsPage = { groupedByApplication?: boolean; reviewFilter?: string; rows: RecruitmentInterview[]; total: number; page: number; pageSize: number; statuses: string[] }
+export const getInterviewsPage = async (query: { clientId: number; groupByApplication?: boolean; page?: number; pageSize?: number; search?: string; status?: string; review?: string }, options?: ApiOptions): Promise<ApiResult<RecruitmentInterviewsPage | null>> => {
   const search = new URLSearchParams()
   for (const [key, value] of Object.entries(query)) if (value != null && value !== '') search.set(key, String(value))
   const requestOptions = { toast: false, loader: false, ...options }
   const result = await getJsonResult<RecruitmentInterviewsPage | null>(`/api/recruitment/interviews/page?${search}`, null, requestOptions)
   const missingGrouping = query.groupByApplication && result.ok && result.data && !result.data.groupedByApplication
+  if (query.review && (missingGrouping || result.status === 404 || result.status === 405 || (result.ok && result.data?.reviewFilter !== query.review)))
+    return { ...result, ok: false, data: null, error: 'Answer filters need an updated interview service. Choose All answer reviews to see the full list.' }
   if ((!missingGrouping && result.status !== 404 && result.status !== 405) || options?.signal?.aborted) return result
 
   // Older APIs may paginate individual rounds. Regroup the scoped list before slicing.

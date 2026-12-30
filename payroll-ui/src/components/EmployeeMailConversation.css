@@ -108,6 +108,20 @@
 .employee-mail-windows .ant-empty-image .module-artwork { width: 96px; height: 85px; margin: auto; }
 .employee-mail-windows .employee-support-call > .module-artwork { width: 68px; height: 62px; }
 @media (max-width: 600px) {
+  .employee-mail-workspace-drawer .employee-mail-channels > .ant-tabs-nav .ant-tabs-tab {
+    margin-inline: 0 4px;
+    padding: 4px 6px;
+  }
+  .employee-mail-workspace-drawer .employee-mail-channels .employee-mail-channel-label {
+    flex-direction: column;
+    font-size: 11px;
+    gap: 2px;
+  }
+  .employee-mail-workspace-drawer .employee-mail-channels .employee-mail-channel-label .module-artwork {
+    width: 23px;
+    height: 21px;
+  }
+  .employee-mail-workspace-drawer .ant-drawer-body:has(.employee-whatsapp) { padding-inline: 8px; }
   .employee-mail-windows .employee-mail-contact-details > div { padding: 0 3px; background: none; border: 0; }
   .employee-mail-windows .employee-mail-contact-photo .ant-avatar { width: 44px !important; height: 44px !important; }
   .employee-mail-windows .employee-mail-channels { min-height: 480px; }

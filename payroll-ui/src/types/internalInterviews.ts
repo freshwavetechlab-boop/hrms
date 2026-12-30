@@ -1,11 +1,16 @@
 export type InternalInterviewMode = 'Human' | 'AI' | 'Hybrid'
+export type QuestionType = 'Open' | 'MCQ'
+export type QuestionFormat = QuestionType | 'Mixed'
 export type InternalInterviewConfiguration = {
+  questionFormat?: QuestionFormat;
   mode: InternalInterviewMode; language: string; difficulty: string; maxQuestions: number; answerSeconds: number;
   followUpLimit: number; recordingEnabled: boolean; transcriptionEnabled: boolean; roomTranscriptEnabled?: boolean; questionIds: number[];
 }
 export type InterviewQuestion = {
+  questionType?: QuestionType; options?: string[]; correctOptionIndex?: number | null;
   id: number; clientId: number; positionId: number; skill: string; difficulty: string; language: string;
   question: string; evaluationCriteria: string; followUpInstructions: string; isActive: boolean;
+  roundVersion?: string; approach?: string; evidenceSource?: string;
 }
 export type InternalInterviewContext = {
   interviewId: number; applicationId: number; clientId: number; positionId: number; candidateName: string;
@@ -24,6 +29,7 @@ export type InternalInterviewView = {
   configuration: InternalInterviewConfiguration; questions?: InterviewQuestion[] | null; canManage: boolean; canResetSchedule?: boolean; isCandidate: boolean;
 }
 export type InternalInterviewEvent = {
+  questionType?: QuestionType; options?: string[];
   id: number; interviewId: number; eventKey: string; kind: string; actor: string; source: string;
   text: string; questionEventId?: number | null; offsetMs?: number | null; createdAtUtc: string;
 }

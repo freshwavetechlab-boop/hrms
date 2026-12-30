@@ -1,6 +1,8 @@
 import type { InternalInterviewEvent } from '../types/internalInterviews'
 
 const browserLabels = new Map(Object.entries({
+  'frame-empty': 'No face detected', 'frame-multiple': 'Multiple faces detected', 'frame-single': 'Single face detected again',
+  'frame-check-off': 'Frame check stopped', 'frame-unavailable': 'Frame check unavailable',
   'question-hidden': 'Question tab hidden', 'question-window': 'Interview window lost focus', 'screen-on': 'Screen sharing on', 'screen-off': 'Screen sharing stopped',
   'screen-window': 'Sharing a window', 'screen-tab': 'Sharing a tab', 'screen-monitor': 'Sharing a full screen',
   'window-resized': 'Interview window resized', 'questions-accepted': 'Candidate opened questions',

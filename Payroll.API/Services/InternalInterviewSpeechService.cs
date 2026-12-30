@@ -22,6 +22,49 @@ public sealed class InternalInterviewSpeechService(IConfiguration configuration,
         && key is { Length: >= 32 } && !string.IsNullOrWhiteSpace(key);
     public void RequireEnabled() => Require(configuration.GetValue("InternalInterviews:SpeechEnabled", false),
         "STT/TTS is disabled. Video calls and consented typed answers remain available.", 503);
+
+    // Older FrevSpeech reads only text. Keep delivery hints separate from the
+    // spoken words and derive them from the authorised turn, never from user input.
+    internal static JsonContent SynthesisPrompt(InternalInterviewEvent turn, string language, string? clarification)
+    {
+        var delivery = clarification is not null ? "clarification"
+            : turn.Kind == "introduction" ? "welcome"
+            : turn.QuestionEventId.HasValue ? "follow-up" : "question";
+        return JsonContent.Create(new
+        {
+            text = clarification ?? turn.Text,
+            delivery,
+            lipSync = "v1",
+            locale = language == "hi" ? "hi-IN" : "en-IN",
+            voice = "interviewer-female"
+        });
+    }
+
+    // Coalesce retries and replays per room and question. A browser disconnect
+    // stops its wait without cancelling inference for other live interviews.
+    internal async Task<string> ClarificationAsync(InternalInterviewEvent turn, string language, InternalInterviewAiService? ai, CancellationToken ct)
+    {
+        RequireEnabled();
+        var key = ("clarify", turn.InterviewId, turn.Id);
+        Task<string> pending;
+        lock (gate)
+        {
+            if (!rateWindows.TryGetValue<Task<string>>(key, out var existing) || existing is null)
+            {
+                if (ai is null) throw new InternalInterviewException(409, "Request a simpler version first.");
+                pending = ai.ClarifyAsync(turn.Text, language, CancellationToken.None);
+                rateWindows.Set(key, pending, new MemoryCacheEntryOptions { Size = 1, AbsoluteExpirationRelativeToNow = TimeSpan.FromMinutes(5) });
+                _ = pending.ContinueWith(t => { _ = t.Exception; }, CancellationToken.None, TaskContinuationOptions.OnlyOnFaulted, TaskScheduler.Default);
+            }
+            else pending = existing;
+        }
+        try { return await pending.WaitAsync(TimeSpan.FromSeconds(12), ct); }
+        catch (TimeoutException) { throw new InternalInterviewException(504, "Still preparing a simpler version. Try again shortly or ask the panel."); }
+        catch (Exception ex) when (!ct.IsCancellationRequested && ex is InternalInterviewException or HttpRequestException or OperationCanceledException or JsonException)
+        {
+            throw new InternalInterviewException(503, "A simpler version is unavailable. Replay the original question or ask the panel.");
+        }
+    }
     public async Task<byte[]> SendAsync(long interviewId, string operation, HttpContent content, string language, CancellationToken ct)
     {
         RequireEnabled();

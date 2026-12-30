@@ -154,6 +154,11 @@ builder.Services.AddScoped<DashboardRepository>();
 builder.Services.AddSingleton<NotificationAutomationRepository>();
 builder.Services.AddSingleton<NotificationRepository>();
 builder.Services.AddSingleton<CommunicationRepository>();
+builder.Services.AddHttpClient(OpenWaGateway.Code)
+    .ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false, UseCookies = false, UseProxy = false })
+    .RemoveAllLoggers();
+builder.Services.AddSingleton<OpenWaGateway>();
+builder.Services.AddSingleton<ICommunicationChannelSender>(sp => sp.GetRequiredService<OpenWaGateway>());
 builder.Services.AddSingleton<AttendancePayrollScheduledRunner>();
 builder.Services.AddSingleton<ScheduledJobRepository>();
 builder.Services.AddSingleton<TravelExpenseRepository>();
@@ -2012,6 +2017,7 @@ app.MapDelete("/api/recruitment/open-positions/{id:long}", async (RecruitmentRep
 RecruitmentDocumentEndpoints.Map(app, CurrentUser);
 CurrentOfferLetterService.Map(app, CurrentUser);
 CommunicationMailboxEndpoints.Map(app, CurrentUser);
+EmployeeWhatsAppEndpoints.Map(app, CurrentUser, HasPermission, CanAccessClient);
 RecruitmentDocumentCollectionEndpoints.Map(app, FinishPublicCandidateActionAsync);
 RecruitmentAdminJoiningEndpoints.Map(app, CurrentUser);
 app.MapPost("/api/recruitment/candidates/check-match", async (RecruitmentTalentRepository repository, QuickCandidateLookup request, HttpContext context) =>
@@ -2314,8 +2320,8 @@ app.MapPost("/api/recruitment/interviews/{id:long}/link-application", async (Rec
 });
 app.MapGet("/api/recruitment/interviews", async (RecruitmentTalentRepository repository, long? applicationId, int? clientId, HttpContext context) =>
     CurrentUser(context).Id > 0 ? Results.Ok(await repository.GetInterviewsAsync(CurrentUser(context), applicationId, clientId, context.RequestAborted)) : Results.StatusCode(403));
-app.MapGet("/api/recruitment/interviews/page", async (RecruitmentTalentRepository repository, int clientId, int? page, int? pageSize, string? search, string? status, bool? groupByApplication, HttpContext context) =>
-    CurrentUser(context).Id > 0 ? Results.Ok(await repository.GetInterviewsPageAsync(CurrentUser(context), clientId, page, pageSize, search, status, context.RequestAborted, groupByApplication == true)) : Results.StatusCode(403));
+app.MapGet("/api/recruitment/interviews/page", async (RecruitmentTalentRepository repository, int clientId, int? page, int? pageSize, string? search, string? status, bool? groupByApplication, string? review, HttpContext context) =>
+    CurrentUser(context).Id > 0 ? Results.Ok(await repository.GetInterviewsPageAsync(CurrentUser(context), clientId, page, pageSize, search, status, context.RequestAborted, groupByApplication == true, review)) : Results.StatusCode(403));
 app.MapGet("/api/recruitment/interviews/summary", async (RecruitmentTalentRepository repository, int clientId, HttpContext context) =>
     CurrentUser(context).Id > 0 ? Results.Ok(await repository.GetInterviewSummaryAsync(CurrentUser(context), clientId, context.RequestAborted)) : Results.StatusCode(403));
 app.MapPost("/api/recruitment/applications/{id:long}/view-as-candidate", async (RecruitmentFormRepository repository, long id, HttpContext context) =>

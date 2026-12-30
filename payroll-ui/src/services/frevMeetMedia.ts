@@ -1,3 +1,4 @@
+import { playbackCue, readLipCues, type LipCue, type Mouth } from './interviewMotion'
 import processorUrl from '../shared/RelayVoice.worklet.js?url&no-inline'
 import { RelayVideo, type VideoSource } from '../shared/RelayVideo'
 import type { InterviewDevicePreferences } from './interviewDeviceCheck'
@@ -192,22 +193,100 @@ export class FrevMeetMedia {
     }
   }
 
+  get canUseDeviceVoice() {
+    return !this.closed && !this.speakerMuted && this.sound?.state === 'running'
+      && (!this.devices.speakerId || this.devices.speakerId === 'default')
+  }
+
+  // Observe only local question playback, including mobile's decoded-buffer path.
+  private connectQuestion(source: AudioNode, context: AudioContext, cues: LipCue[], position: () => number | null, mouth?: Mouth) {
+    if (!mouth) {
+      source.connect(this.speaker!)
+      return () => source.disconnect()
+    }
+    const analyser = context.createAnalyser()
+    analyser.fftSize = 512
+    const samples = new Float32Array(analyser.fftSize)
+    source.connect(analyser).connect(this.speaker!)
+    let frame = 0, lastAdvance = 0
+    let previous: number | null = null
+    const animate = (now = 0) => {
+      frame = requestAnimationFrame(animate)
+      const seconds = position()
+      if (seconds !== previous || !lastAdvance) lastAdvance = now
+      previous = seconds
+      // A suspended context may keep returning its last non-silent block.
+      // Allow for browsers that quantize playback time to 100 ms.
+      if (seconds === null || context.state !== 'running' || now - lastAdvance > 150) {
+        mouth(0, 0)
+        return
+      }
+      analyser.getFloatTimeDomainData(samples)
+      const cue = playbackCue(samples, context.sampleRate, cues, seconds * 1000)
+      mouth(cue.level, cue.pose)
+    }
+    animate()
+    return () => {
+      cancelAnimationFrame(frame)
+      mouth(0)
+      source.disconnect()
+      analyser.disconnect()
+    }
+  }
+
   // Use the unlocked meeting speaker and its selected sink. Prompts are local to
   // the candidate, never impersonate their microphone or enter the answer stream.
-  async playQuestion(clip: Blob, signal: AbortSignal) {
+  async playQuestion(clip: Blob, signal: AbortSignal, rate = 1, mouth?: Mouth) {
     const context = this.sound
     if (this.closed || !context || context.state !== 'running') throw new Error('Enable meeting audio, then replay the question.')
-    const buffer = await context.decodeAudioData(await clip.arrayBuffer())
+    if (signal.aborted) return
+    const bytes = await clip.arrayBuffer()
+    if (signal.aborted || this.closed) return
+    const cues = mouth ? readLipCues(bytes) : []
+    if (typeof Audio !== 'undefined' && typeof context.createMediaElementSource === 'function') {
+      const player = new Audio()
+      player.preservesPitch = true
+      player.playbackRate = rate
+      const source = context.createMediaElementSource(player)
+      const release = this.connectQuestion(source, context, cues,
+        () => player.paused || player.seeking || player.readyState < 2 ? null : player.currentTime, mouth)
+      const url = URL.createObjectURL(clip)
+      let finish: () => void = () => {}
+      try {
+        await new Promise<void>((resolve, reject) => {
+          player.onended = () => resolve()
+          player.onerror = () => reject(new Error('Audio unavailable. Try replaying the question.'))
+          finish = resolve
+          signal.addEventListener('abort', finish, { once: true })
+          player.src = url
+          player.play().catch(reject)
+        })
+        return
+      } catch (error) {
+        // Some mobile browsers allow the unlocked audio context but block a
+        // new media element. Keep their original Web Audio path available.
+        if (!(error instanceof DOMException && error.name === 'NotAllowedError')) throw error
+      } finally {
+        signal.removeEventListener('abort', finish)
+        release()
+        player.onended = player.onerror = null
+        player.pause()
+        player.removeAttribute('src')
+        URL.revokeObjectURL(url)
+      }
+    }
+    const buffer = await context.decodeAudioData(bytes)
     if (signal.aborted || this.closed) return
     if (context.state !== 'running') throw new Error('Enable meeting audio, then replay the question.')
     const source = context.createBufferSource()
     source.buffer = buffer
-    source.connect(this.speaker!)
+    const start = context.currentTime
+    const release = this.connectQuestion(source, context, cues, () => context.currentTime - start, mouth)
     return new Promise<void>((resolve, reject) => {
       const finish = () => {
         source.onended = null
         signal.removeEventListener('abort', cancel)
-        source.disconnect()
+        release()
         resolve()
       }
       const cancel = () => { try { source.stop() } finally { finish() } }

@@ -1,24 +1,28 @@
 import { apiRequest, apiUrl, getJson, getJsonResult, postJson } from './apiClient'
-import type { StudioBrief, StudioPlan, StudioSuggestion } from './interviewStudioDraft'
+import type { ScopedStudioBrief, StudioPlan, StudioSuggestion } from './interviewStudioDraft'
 import type { InternalInterviewConfiguration, InternalInterviewContext, InternalInterviewEvent, InternalInterviewView, InterviewMediaGrant, InterviewQuestion } from '../types/internalInterviews'
 
 export const internalInterviewRoot = '/api/recruitment/internal-interviews'
 const studio = (id: number, action: string) => `${internalInterviewRoot}/studio/${action}?positionId=${id}`
 const quiet = { loader: false, toast: false }
+export const suggestRoundQuestion = (id: number, input: { language: string; difficulty: string; index: number; previous: string[]; version?: string; questionType?: InterviewQuestion['questionType'] }, signal: AbortSignal) =>
+  postJson(`${internalInterviewRoot}/${id}/round-question`, input, null as InterviewQuestion | null, { ...quiet, signal, timeoutMs: 125000 })
 export const getStudioBrief = (id: number, signal: AbortSignal) =>
-  getJsonResult<StudioBrief | null>(studio(id, 'brief'), null, { ...quiet, signal })
+  getJsonResult<ScopedStudioBrief | null>(studio(id, 'brief'), null, { ...quiet, signal })
 export const getStudioPlan = (id: number, signal: AbortSignal) =>
   getJsonResult<StudioPlan | null>(studio(id, 'plan'), null, { ...quiet, signal })
-export const saveStudioPlan = (id: number, body: Omit<StudioPlan, 'configuration'> & Pick<InternalInterviewConfiguration, 'mode' | 'answerSeconds' | 'followUpLimit'>) =>
+export const saveStudioPlan = (id: number, body: Omit<StudioPlan, 'configuration'> & Pick<InternalInterviewConfiguration, 'mode' | 'answerSeconds' | 'followUpLimit' | 'questionFormat'>) =>
   postJson(studio(id, 'plan'), body, null as StudioPlan | null, quiet)
-export const suggestStudioQuestion = (id: number, q: InterviewQuestion, signal: AbortSignal) =>
-  postJson(studio(id, 'suggest'), { skill: q.skill, previous: q.question, language: q.language, difficulty: q.difficulty },
+export const suggestStudioQuestion = (id: number, q: InterviewQuestion, signal: AbortSignal, index = 0, rows: InterviewQuestion[] = []) =>
+  postJson(studio(id, 'suggest'), { skill: q.skill, previous: q.question, language: q.language, difficulty: q.difficulty, questionType: q.questionType ?? 'Open',
+    index, earlier: rows.filter(row => row !== q).map(row => row.question) },
     null as StudioSuggestion | null, { ...quiet, signal, timeoutMs: 65000 })
 export const getInternalInterviewCapabilities = () => getJson(`${internalInterviewRoot}/capabilities`, { enabled: false, canManage: false, acceptingNewSessions: false, speechEnabled: false }, { loader: false, toast: false })
 export const getInternalInterviewContext = (id: number) => getJsonResult(`${internalInterviewRoot}/${id}/context`, null as InternalInterviewContext | null, { loader: false, toast: false })
 export const getInterviewQuestions = (positionId: number) => getJsonResult(`${internalInterviewRoot}/questions?positionId=${positionId}`, [] as InterviewQuestion[], { loader: false, toast: false })
 export const saveInterviewQuestion = (question: InterviewQuestion) => postJson(`${internalInterviewRoot}/questions`, question, null as InterviewQuestion | null, { loader: false })
-export const configureInternalInterview = (id: number, configuration: InternalInterviewConfiguration) => postJson(`${internalInterviewRoot}/${id}/configuration`, configuration, null as InternalInterviewView | null, { loader: false })
+export const configureInternalInterview = (id: number, configuration: InternalInterviewConfiguration, roundQuestions: InterviewQuestion[] = []) =>
+  postJson(`${internalInterviewRoot}/${id}/configuration`, { ...configuration, roundQuestions: configuration.mode === 'Human' ? [] : roundQuestions }, null as InternalInterviewView | null, { loader: false })
 export const issueInterviewLink = (id: number) => postJson(`${internalInterviewRoot}/${id}/link`, {}, null as { url: string; expiresAtUtc: string } | null, { loader: false })
 export const currentCandidateLink = (id: number) => postJson(`${internalInterviewRoot}/${id}/candidate-link`, {}, null as { url: string } | null, quiet)
 
@@ -74,9 +78,18 @@ export class InterviewSessionClient {
     if (!response.ok) throw new InterviewSessionError(data.error || 'Voice parsing failed. No answer was submitted.', response.status)
     return data as { text: string; draft: boolean }
   }
-  async speak(eventId: number, signal?: AbortSignal) {
+  async clarify(eventId: number, signal: AbortSignal) {
+    if (this.token === undefined) throw new Error('Candidate authorization is required.')
+    const response = await fetch(apiUrl(`${this.root}/speech/clarify/${eventId}`), { method: 'POST', credentials: 'omit',
+      headers: { 'X-Interview-Token': this.token }, signal: AbortSignal.any([signal, AbortSignal.timeout(16000)]) })
+    const data = await response.json().catch(() => ({}))
+    if (!response.ok || typeof data.text !== 'string' || !data.text.trim())
+      throw new InterviewSessionError(data.error || 'Cannot simplify this question. Replay it or ask the panel.', response.status)
+    return data.text as string
+  }
+  async speak(eventId: number, signal?: AbortSignal, clarified = false) {
     if (this.token === undefined) throw new Error('Candidate authorization is required for local voice.')
-    const response = await fetch(apiUrl(`${this.root}/speech/question/${eventId}`), { credentials: 'omit', headers: { 'X-Interview-Token': this.token }, signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(100000)]) : AbortSignal.timeout(100000) })
+    const response = await fetch(apiUrl(`${this.root}/speech/question/${eventId}${clarified ? '?clarified=true' : ''}`), { credentials: 'omit', headers: { 'X-Interview-Token': this.token }, signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(100000)]) : AbortSignal.timeout(100000) })
     if (!response.ok) { const data = await response.json().catch(() => ({})); throw new InterviewSessionError(data.error || 'Local voice is unavailable. Read the question on screen.', response.status) }
     return response.blob()
   }

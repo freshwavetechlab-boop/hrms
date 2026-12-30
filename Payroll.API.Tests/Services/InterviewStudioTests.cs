@@ -73,6 +73,8 @@ public sealed class InterviewStudioTests
     [Fact]
     public async Task Model_receives_the_job_and_returns_only_the_three_approved_fields()
     {
+        var probes = await Draft("""{"question":"How do you check the total?","expected":"Reconciliation","followUp":"What do you compare?","alternative":"How do you verify the result?"}""");
+        Assert.Equal("What do you compare?\nHow do you verify the result?", probes.FollowUpInstructions);
         var row = await Draft("""{"question":"How would you reconcile?","expected":"Check for duplicate IDs","followUp":"Which query?","id":12}""");
         Assert.Equal("Check for duplicate IDs", row.EvaluationCriteria);
         Assert.Equal("Which query?", row.FollowUpInstructions);

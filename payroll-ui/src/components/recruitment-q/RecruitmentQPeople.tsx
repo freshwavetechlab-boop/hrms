@@ -14,7 +14,7 @@ import { getJsonResult } from '../../services/apiClient'
 import { Link } from 'react-router-dom'
 import { candidateRoundAction, interviewRoundAction } from '../../services/recruitmentInterviewEligibility'
 import { interviewEmailLabel, isFrevoInterview, roomCountdown } from '../../services/interviewDelivery'
-import { groupInterviewRecords, interviewProgress, type InterviewRecord } from '../../services/interviewRecords'
+import { answerReviewFilters, answerReviewLabel, groupInterviewRecords, interviewProgress, type InterviewRecord } from '../../services/interviewRecords'
 import { isWordResumeFile, openAttachmentWithTicket } from '../../services/attachmentService'
 import { getApplicationDecisionOptions, recordApplicationDecision, type ApplicationDecisionOption } from '../../services/recruitmentApplicationDecisionService'
 import { getRecruitmentOpenPositions } from '../../services/recruitmentService'
@@ -369,6 +369,7 @@ export default function RecruitmentQPeople({ clientId, clientName, testMeetings,
   const [queuePage, setQueuePage] = useState(1)
   const [interviewTab, setInterviewTab] = useState<'waiting' | 'records' | 'selected'>('records')
   const [interviewStatus, setInterviewStatus] = useState('')
+  const [reviewFilter, setReviewFilter] = useState<typeof answerReviewFilters[number]['value']>('')
   const [candidateFacets, setCandidateFacets] = useState<{ clientId: number; data: RecruitmentApplicationsPage }>()
   const [positions, setPositions] = useState<RecruitmentOpenPosition[]>([])
   const [interviewRecords, setInterviewRecords] = useState<{ scope: string; refreshKey: number; attempt: number; data: RecruitmentInterviewsPage | null; error: string }>()
@@ -437,7 +438,7 @@ export default function RecruitmentQPeople({ clientId, clientName, testMeetings,
   const showInterviewQueue = interviewView && canReadInterviewQueue && interviewTab !== 'records'
   const showSelectedInterviews = showInterviewQueue && interviewTab === 'selected'
   const showInterviewRecords = interviewView && !showInterviewQueue
-  const interviewScope = JSON.stringify([clientId, page, interviewStatus, term])
+  const interviewScope = JSON.stringify([clientId, page, interviewStatus, term, reviewFilter])
   const currentInterviews = interviewRecords?.scope === interviewScope ? interviewRecords : undefined
   const listLoading = showInterviewRecords && (!currentInterviews || currentInterviews.refreshKey !== refreshKey || currentInterviews.attempt !== interviewAttempt)
   const interviewListError = !listLoading ? currentInterviews?.error : ''
@@ -543,10 +544,11 @@ export default function RecruitmentQPeople({ clientId, clientName, testMeetings,
       loading = true
       window.clearTimeout(timer)
       try {
-        const result = await getInterviewsPage({ clientId, groupByApplication: true, page, pageSize, search: term || undefined, status: interviewStatus || undefined }, { signal: controller.signal })
+        const result = await getInterviewsPage({ clientId, groupByApplication: true, page, pageSize, search: term || undefined,
+          status: interviewStatus || undefined, review: reviewFilter || undefined }, { signal: controller.signal })
         if (result.ok && Array.isArray(result.data?.rows)) {
           finish(result.data)
-          watchRooms = result.data.rows.some(r => !r.roomClosed && isFrevoInterview(r.mode, r.locationOrLink))
+          watchRooms = result.data.rows.some(r => r.answerReview?.pending || (!r.roomClosed && isFrevoInterview(r.mode, r.locationOrLink)))
         } else if (!watchRooms) finish(null, result.error || 'Interviews could not be loaded.')
       } catch {
         if (!watchRooms) finish(null, 'Interviews could not be loaded.')
@@ -562,7 +564,7 @@ export default function RecruitmentQPeople({ clientId, clientName, testMeetings,
     void load()
     document.addEventListener('visibilitychange', visibility)
     return () => { controller.abort(); window.clearTimeout(timer); document.removeEventListener('visibilitychange', visibility) }
-  }, [clientId, interviewAttempt, interviewScope, interviewStatus, page, refreshKey, showInterviewRecords, term])
+  }, [clientId, interviewAttempt, interviewScope, interviewStatus, page, refreshKey, reviewFilter, showInterviewRecords, term])
 
   useEffect(() => {
     onPendingChange?.({ dirty: editorState.dirty || intakePending || Boolean(reason.trim()), busy: editorState.busy || intakeBusy || busy })
@@ -1088,7 +1090,8 @@ export default function RecruitmentQPeople({ clientId, clientName, testMeetings,
     const room = isFrevoInterview(round.mode, round.locationOrLink) && (permissions.canScheduleInterview || round.isCurrentUserAssignedPanel)
     return <li key={round.id}>
       <div><strong>{round.roundCode}</strong>{round.attemptNumber > 1 && <small>Attempt {round.attemptNumber}</small>}</div>
-      <div><span>{interviewSchedule(round)}</span><small>{interviewPanel(round)}</small></div>
+      <div><span>{interviewSchedule(round)}</span><small>{interviewPanel(round)}</small>
+        {room && round.answerReview && <small>{answerReviewLabel(round.answerReview)}</small>}</div>
       <div><strong>{result}</strong>{score != null && <small>Score {Math.round(score)}%</small>}</div>
       <div className="recruitment-q-interview-actions">
         <Button size="small" onClick={() => setInterviewDetails(round)}>Details</Button>
@@ -1129,7 +1132,10 @@ export default function RecruitmentQPeople({ clientId, clientName, testMeetings,
       <dl className="recruitment-q-interview-facts"><div><dt><CalendarOutlined /> Schedule</dt><dd>{interviewSchedule(row)}</dd></div>
         <div><dt><TeamOutlined /> Panel</dt><dd>{interviewPanel(row)}</dd></div>
         {awaitingDecision && row.decisionApproverName && <div><dt>Decision approver</dt><dd>{row.decisionApproverName}</dd></div>}
-        {row.mode && <div><dt><VideoCameraOutlined /> Mode</dt><dd>{internalRoom ? 'FrevMeet' : interviewModeLabels[row.mode] || row.mode}</dd></div>}</dl>
+        {row.mode && <div><dt><VideoCameraOutlined /> Mode</dt><dd>{internalRoom ? 'FrevMeet' : interviewModeLabels[row.mode] || row.mode}</dd></div>}
+        {internalRoom && row.answerReview && (permissions.canScheduleInterview || row.isCurrentUserAssignedPanel) &&
+          <div><dt><WorkspaceIcon icon="pilot"><ThunderboltOutlined /></WorkspaceIcon> FrevoPilot</dt>
+            <dd><Link to={`/recruitment/interview-session/${row.id}`}>{answerReviewLabel(row.answerReview)}</Link></dd></div>}</dl>
       <div className="recruitment-q-interview-status">
         {remaining ? <span className="recruitment-q-running">Running <span role="timer" aria-label="Time remaining">{remaining} left</span></span>
           : <button type="button" className={`recruitment-q-lane-chip recruitment-q-action-badge recruitment-q-interview-badge ${badge.tone}`} disabled={busy}
@@ -1160,7 +1166,8 @@ export default function RecruitmentQPeople({ clientId, clientName, testMeetings,
           <Button type="text" icon={<EllipsisOutlined />} aria-label={`Interview actions for ${row.candidateName}`} disabled={busy} />
         </Dropdown>}
       </div>
-      {history.length > 0 ? <details className="recruitment-q-round-history">
+      {history.length > 0 ? <details className="recruitment-q-round-history"
+        open={reviewFilter && history.some(item => item.answerReview?.[reviewFilter]) ? true : undefined}>
         <summary><DownOutlined /> Round history <span>{history.length} earlier</span>
           <strong>{progress.label}</strong></summary>
         <ol aria-label={`Earlier interviews for ${row.candidateName}`}>{history.map(historyRow)}</ol>
@@ -1250,6 +1257,9 @@ export default function RecruitmentQPeople({ clientId, clientName, testMeetings,
       {!showInterviewQueue && <Select<string> aria-label="Interview status" size="large" value={interviewStatus}
         onChange={value => { setInterviewStatus(value); setPage(1) }}
         options={recruitmentQFilterOptions('status', [{ value: '', label: 'All statuses' }, ...interviewStatuses.map(value => ({ value, label: interviewStatusLabels[value] || value }))])} />}
+      {!showInterviewQueue && <Select<typeof reviewFilter> aria-label="Answer review" className="recruitment-q-review-filter"
+        size="large" value={reviewFilter} onChange={value => { setReviewFilter(value); setPage(1) }}
+        options={recruitmentQFilterOptions('document', answerReviewFilters)} />}
     </div>}
     {resultsError && <Alert type="error" showIcon message={resultsError} />}
     {profile && profileDetail()}
@@ -1279,7 +1289,7 @@ export default function RecruitmentQPeople({ clientId, clientName, testMeetings,
           action={<Button size="small" onClick={() => setInterviewAttempt(value => value + 1)}>Retry</Button>} />}
         {interviewRows.length ? <ul className="recruitment-q-people-list" aria-label="Interviews">
           {interviewRows.map(interviewRow)}
-        </ul> : !listLoading && !interviewListError && <p className="recruitment-q-person-subtitle">{term || interviewStatus ? 'No interviews match these filters.' : 'No interviews scheduled yet.'}</p>}
+        </ul> : !listLoading && !interviewListError && <p className="recruitment-q-person-subtitle">{term || interviewStatus || reviewFilter ? 'No interviews match these filters.' : 'No interviews scheduled yet.'}</p>}
       </section>}
     </Spin>}
     {!profile && total > pageSize && <Pagination size="small" current={currentPage} total={total} pageSize={pageSize}

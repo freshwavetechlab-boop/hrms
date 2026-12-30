@@ -36,6 +36,7 @@ public sealed partial class InternalInterviewRepository(IConfiguration configura
         await db.ExecuteAsync(new CommandDefinition(await reader.ReadToEndAsync(ct), cancellationToken: ct));
         // Upgrade only this feature's additive tables; also supports early local preview installs.
         foreach (var column in new[] {
+            ("recruitment_interview_questions", "ChoicesJson", "JSON NULL"),
             ("recruitment_internal_interview_sessions", "ScheduledStartUtc", "DATETIME(6) NULL"),
             ("recruitment_internal_interview_sessions", "ScheduledEndUtc", "DATETIME(6) NULL"),
             ("recruitment_internal_interview_sessions", "MediaState", "VARCHAR(24) NOT NULL DEFAULT 'None'"),
@@ -197,25 +198,26 @@ public sealed partial class InternalInterviewRepository(IConfiguration configura
         {
             var affected = await db.ExecuteAsync("""
                 UPDATE recruitment_interview_questions SET Skill=@Skill,Difficulty=@Difficulty,Language=@Language,
-                Question=@Question,EvaluationCriteria=@EvaluationCriteria,FollowUpInstructions=@FollowUpInstructions,
+                Question=@Question,EvaluationCriteria=@EvaluationCriteria,FollowUpInstructions=@FollowUpInstructions,ChoicesJson=@ChoicesJson,
                 IsActive=@IsActive,UpdatedAtUtc=UTC_TIMESTAMP(6) WHERE Id=@Id AND ClientId=@ClientId AND PositionId=@PositionId
                 """, question, transaction);
             Require(affected > 0, "Question was not found in your permitted scope.", 404);
         }
         else question.Id = await db.ExecuteScalarAsync<long>("""
             INSERT INTO recruitment_interview_questions
-            (ClientId,PositionId,Skill,Difficulty,Language,Question,EvaluationCriteria,FollowUpInstructions,IsActive,CreatedByUserId,UpdatedAtUtc)
-            VALUES (@ClientId,@PositionId,@Skill,@Difficulty,@Language,@Question,@EvaluationCriteria,@FollowUpInstructions,@IsActive,@UserId,UTC_TIMESTAMP(6));
+            (ClientId,PositionId,Skill,Difficulty,Language,Question,EvaluationCriteria,FollowUpInstructions,ChoicesJson,IsActive,CreatedByUserId,UpdatedAtUtc)
+            VALUES (@ClientId,@PositionId,@Skill,@Difficulty,@Language,@Question,@EvaluationCriteria,@FollowUpInstructions,@ChoicesJson,@IsActive,@UserId,UTC_TIMESTAMP(6));
             SELECT LAST_INSERT_ID();
             """, new { question.ClientId, question.PositionId, question.Skill, question.Difficulty, question.Language, question.Question,
-                question.EvaluationCriteria, question.FollowUpInstructions, question.IsActive, UserId = user.Id }, transaction);
+                question.EvaluationCriteria, question.FollowUpInstructions, question.ChoicesJson, question.IsActive, UserId = user.Id }, transaction);
         return question;
     }
 
     public async Task<InternalInterviewSession> ConfigureAsync(long id, InternalInterviewConfiguration request, AuthUser user)
     {
         InternalInterviewRuntimeState.Read(configuration).RequireAdmission();
-        ValidateConfiguration(request);
+        var extras = (request as InterviewRoomRequest)?.RoundQuestions ?? [];
+        ValidateConfiguration(request, extras.Count);
         await using var db = Db(); await db.OpenAsync();
         var context = await ContextAsync(db, id);
         await AuthorizeAsync(db, context, user, true);
@@ -242,7 +244,23 @@ public sealed partial class InternalInterviewRepository(IConfiguration configura
         Require(questions.Count == request.QuestionIds.Count, "Some questions are inactive or belong to a different job.");
         Require(questions.All(q => q.Language == request.Language && q.Difficulty == request.Difficulty), "Selected questions must match the session language and difficulty.");
         questions = request.QuestionIds.Select(questionId => questions.Single(q => q.Id == questionId)).ToList();
+        if (extras.Count > 0)
+            AppendApprovedRound(request, questions, extras, await ReadRoundAsync(db, context, user));
+        ValidateQuestionFormat(request, questions);
         await using var tx = await db.BeginTransactionAsync();
+        if (extras.Count > 0)
+        {
+            var current = await db.ExecuteScalarAsync<long?>("""
+                SELECT i.Id FROM recruitment_interviews i
+                JOIN recruitment_candidate_applications a ON i.ApplicationId=a.Id
+                JOIN recruitment_candidates c ON c.Id=a.CandidateId AND c.ClientId=a.ClientId
+                WHERE i.Id=@InterviewId AND i.ApplicationId=@ApplicationId AND i.RoundCode=@RoundCode
+                  AND i.Status=@InterviewStatus AND a.ClientId=@ClientId AND a.PositionId=@PositionId AND a.CandidateId=@CandidateId
+                  AND c.ProfileStatus='Active' AND c.ConsentStatus<>'Revoked' AND (c.RetentionUntil IS NULL OR c.RetentionUntil>=UTC_TIMESTAMP())
+                FOR UPDATE
+                """, context, tx);
+            Require(current == id, "The application changed. Refresh before saving.", 409);
+        }
         var session = await db.QuerySingleOrDefaultAsync<InternalInterviewSession>("SELECT * FROM recruitment_internal_interview_sessions WHERE InterviewId=@Id FOR UPDATE", new { Id = id }, tx);
         var restartUnstarted = session is { Status: "Cancelled", StartedAtUtc: null, MediaState: "None" };
         Require(session is null || restartUnstarted || (session.Status == "Scheduled" && session.ConsentAtUtc is null), "Configuration is locked after candidate consent/start; schedule another round for changes.", 409);
@@ -379,12 +397,14 @@ public sealed partial class InternalInterviewRepository(IConfiguration configura
     {
         Require(after >= 0, "Invalid timeline cursor.");
         await using var db = Db(); await db.OpenAsync();
-        return (await db.QueryAsync<InternalInterviewEvent>("""
+        var events = (await db.QueryAsync<InternalInterviewEvent>("""
             SELECT * FROM recruitment_internal_interview_events WHERE InterviewId=@Id AND Id>@After
             AND Source<>'guest-lobby'
             AND (@Candidate=FALSE OR Kind IN ('question','answer','transcript','introduction','answer-timeout','questions-finished','session-start','session-complete','session-ai','session-human','session-closed-by-server','tab-warning','tab-limit-reached','time-extended'))
             ORDER BY Id LIMIT 500
             """, new { Id = access.Context.InterviewId, After = after, Candidate = access.IsCandidate })).ToList();
+        if (events.Any(e => e.Kind == "question")) AttachAskedChoices(access.Session.Questions, events);
+        return events;
     }
 
     public async Task<InternalInterviewEvent> AddEventAsync(InterviewAccess access, InterviewEventInput input)
@@ -405,17 +425,20 @@ public sealed partial class InternalInterviewRepository(IConfiguration configura
         if (input.Kind == "answer")
         {
             Require(session.TranscriptionConsent && session.Configuration.TranscriptionEnabled, "Answer storage requires transcription consent.", 403);
-            var questionId = await db.ExecuteScalarAsync<long?>("SELECT MAX(Id) FROM recruitment_internal_interview_events WHERE InterviewId=@Id AND Kind='question'", new { Id = session.InterviewId }, tx);
-            Require(questionId == input.QuestionEventId, "Only the current question may receive an answer.", 409);
+            var question = await db.QuerySingleOrDefaultAsync<InternalInterviewEvent>("SELECT * FROM recruitment_internal_interview_events WHERE InterviewId=@Id AND Kind='question' ORDER BY Id DESC LIMIT 1", new { Id = session.InterviewId }, tx);
+            Require(question != null && question.Id == input.QuestionEventId, "Only the current question may receive an answer.", 409);
+            var questionId = question!.Id;
+            if (ChoiceQuestion(session.Questions, question) is { } mcq) ValidateSelection(mcq, input.Text);
             Require(!await db.ExecuteScalarAsync<bool>("SELECT COUNT(*) FROM recruitment_internal_interview_events WHERE InterviewId=@Id AND Kind='answer' AND QuestionEventId=@Question", new { Id = session.InterviewId, Question = questionId }, tx),
                 "An answer is already saved for this question. Wait for the next question.", 409);
-            var askedAt = await db.ExecuteScalarAsync<DateTime>("SELECT CreatedAtUtc FROM recruitment_internal_interview_events WHERE Id=@Question", new { Question = questionId }, tx);
+            var askedAt = question.CreatedAtUtc;
             var voiceAt = await db.ExecuteScalarAsync<DateTime?>("SELECT MIN(CreatedAtUtc) FROM recruitment_internal_interview_events WHERE InterviewId=@Id AND Kind='voice-parsing' AND QuestionEventId=@Question", new { Id = session.InterviewId, Question = questionId }, tx);
             Require(Now <= AnswerDeadline(askedAt, AnswerWindow(session), voiceAt), "The answer window has ended. Ask the panel to allow another question.", 409);
         }
         if (input.Kind == "question")
         {
             Require(session.Control == "Human", "Resume human control before asking an instant question.", 409);
+            Require(session.Configuration.QuestionFormat != "MCQ", "This round uses approved multiple-choice questions only.", 409);
             Require(input.Text.Length <= 2000, "Questions may contain at most 2000 characters.");
             Require(await db.ExecuteScalarAsync<int>("SELECT COUNT(*) FROM recruitment_internal_interview_events WHERE InterviewId=@Id AND Kind='question' AND QuestionEventId IS NULL", new { Id = session.InterviewId }, tx) < session.Configuration.MaxQuestions,
                 "The configured question limit has been reached.", 409);

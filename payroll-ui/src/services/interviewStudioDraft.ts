@@ -1,4 +1,5 @@
-import type { InternalInterviewConfiguration, InterviewQuestion } from '../types/internalInterviews'
+import type { InternalInterviewConfiguration, InterviewQuestion, QuestionFormat, QuestionType } from '../types/internalInterviews'
+import { validInterviewChoices } from './interviewChoices.ts'
 
 export type StudioBrief = {
   title: string; experience: string; description: string; responsibilities: string[]
@@ -6,26 +7,81 @@ export type StudioBrief = {
   education: string[]; certifications: string[]; profile: string
   criteria: { code: string; label: string; weight: number }[]
 }
+export type ScopedStudioBrief = StudioBrief & Pick<InterviewQuestion, 'positionId' | 'clientId'>
 export type StudioPlan = { configuration: InternalInterviewConfiguration | null; questions: InterviewQuestion[]; version: string }
-export type StudioSuggestion = Pick<InterviewQuestion, 'question' | 'evaluationCriteria' | 'followUpInstructions'>
+export type StudioSuggestion = Pick<InterviewQuestion, 'question' | 'evaluationCriteria' | 'followUpInstructions' | 'questionType' | 'options' | 'correctOptionIndex'>
 export const interviewLevels = ['Beginner', 'Intermediate', 'Advanced', 'Expert']
+export const questionFormats: { value: QuestionFormat; label: string }[] = [
+  { value: 'Open', label: 'Open-ended' }, { value: 'MCQ', label: 'MCQ only' }, { value: 'Mixed', label: 'Mixed' },
+]
+
+// Missing types are open-ended questions from existing rooms and job banks.
+export function matchesFormat(format: QuestionFormat, q: InterviewQuestion) {
+  return format === 'Mixed' || (q.questionType ?? 'Open') === format
+}
+
+export function nextQuestionType(format: QuestionFormat, previous: InterviewQuestion[]): QuestionType {
+  if (format !== 'Mixed') return format
+  return previous.at(-1)?.questionType === 'MCQ' ? 'Open' : 'MCQ'
+}
+
+export function formatIssue(format: QuestionFormat, rows: InterviewQuestion[], limit = rows.length) {
+  if (rows.some(q => !matchesFormat(format, q))) return 'Choose questions that match the selected format.'
+  if (format === 'Mixed') {
+    const included = rows.slice(0, limit)
+    if (!included.some(q => matchesFormat('MCQ', q)) || !included.some(q => matchesFormat('Open', q)))
+      return 'Include at least one MCQ and one open-ended question within the question limit.'
+  }
+  return ''
+}
+
+export function answerFields(questionType: QuestionType) {
+  return { questionType, options: questionType === 'MCQ' ? ['', '', '', ''] : [], correctOptionIndex: null, followUpInstructions: '' }
+}
+
+export function clearedQuestion(type: QuestionType = 'Open'): StudioSuggestion {
+  return { ...answerFields(type), question: '', evaluationCriteria: '' }
+}
+
+// Never reuse the answer key from the previous question if generation returns an incomplete suggestion.
+export function suggestedQuestion(seed: InterviewQuestion, suggestion: StudioSuggestion, others: InterviewQuestion[]) {
+  const questionType = suggestion.questionType ?? 'Open'
+  if (questionType !== (seed.questionType ?? 'Open')) return
+  const { question, evaluationCriteria, followUpInstructions, options, correctOptionIndex } = suggestion
+  const row = { ...seed, question, evaluationCriteria, followUpInstructions, questionType, options, correctOptionIndex }
+  if (!issueAt([...others, row], others.length)) return row
+}
 
 export function roomConfiguration(config: InternalInterviewConfiguration): InternalInterviewConfiguration {
-  if (config.mode !== 'Human') return { ...config, transcriptionEnabled: true }
-  return { ...config, questionIds: [], transcriptionEnabled: !!config.roomTranscriptEnabled,
+  if (config.mode !== 'Human') return { ...config, transcriptionEnabled: true, followUpLimit: config.questionFormat === 'MCQ' ? 0 : config.followUpLimit }
+  return { ...config, questionFormat: 'Open', questionIds: [], transcriptionEnabled: !!config.roomTranscriptEnabled,
     maxQuestions: 8, answerSeconds: 120, followUpLimit: 1, difficulty: 'Intermediate' }
+}
+
+export function belongsToJob(row: Pick<InterviewQuestion, 'clientId' | 'positionId'>, clientId: number, positionId: number) {
+  return row.clientId === clientId && row.positionId === positionId
 }
 
 export function usablePlan(plan: StudioPlan) {
   const c = plan.configuration
   return !!c && c.questionIds.length > 0 && c.questionIds.length === plan.questions.length &&
-    plan.questions.every((q, i) => q.id === c.questionIds[i] && q.isActive && q.language === c.language && q.difficulty === c.difficulty)
+    !formatIssue(c.questionFormat ?? 'Open', plan.questions, c.maxQuestions) &&
+    plan.questions.every((q, i) => q.id === c.questionIds[i] && q.isActive && q.language === c.language && q.difficulty === c.difficulty && !issueAt(plan.questions, i))
 }
 
 export function issueAt(questions: InterviewQuestion[], index: number) {
   const q = questions[index]
   const key = (text: string) => text.normalize('NFKC').trim().replace(/\s+/g, ' ').toUpperCase()
-  if (!q.skill.trim() || !q.question.trim() || !q.evaluationCriteria.trim()) return 'Fill in the skill, question and expected answer.'
+  if (!q.skill?.trim() || !q.question?.trim() || !q.evaluationCriteria?.trim()) return 'Fill in the skill, question and expected answer.'
+  if (q.questionType === 'MCQ') {
+    if (!validInterviewChoices(q.options)) return 'Enter four distinct options with up to 300 characters each.'
+    if (q.correctOptionIndex == null || !Number.isInteger(q.correctOptionIndex) || q.correctOptionIndex < 0 || q.correctOptionIndex >= 4)
+      return 'Mark one option as correct.'
+    if (q.followUpInstructions?.trim()) return 'MCQs cannot have follow-ups.'
+  } else if (q.options?.length || q.correctOptionIndex != null || (q.questionType && q.questionType !== 'Open')) {
+    return 'Only MCQs can have options and a correct answer.'
+  }
+  if (typeof q.followUpInstructions !== 'string') return 'Review the follow-up instructions.'
   if (q.followUpInstructions.split('\n').filter(line => line.trim()).length > 3) return 'Use up to three follow-ups, one per line.'
   if (questions.slice(0, index).some(other => key(other.question) === key(q.question))) return 'This question appears earlier in the plan.'
   return ''
@@ -34,7 +90,7 @@ export function issueAt(questions: InterviewQuestion[], index: number) {
 const clean = (s: string, max = 160) => s.replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim().slice(0, max)
 const jobDuties = (job: StudioBrief) => [...new Set([...job.responsibilities, ...job.description.split(/[.\n।]/)].map(s => clean(s)).filter(Boolean))]
 
-// Fast editable suggestions also work without a model. The server can refine a single question with the local LLM.
+// Fast editable open-ended suggestions also work when FrevoPilot is unavailable.
 export function scenario(job: StudioBrief, skill: string, language: string, index: number, variation: number): StudioSuggestion {
   const duties = jobDuties(job)
   const duty = duties[index % duties.length] || job.title
@@ -59,7 +115,10 @@ export function scenario(job: StudioBrief, skill: string, language: string, inde
     'Test normal, invalid and repeated requests. Verify response codes, persistence, retries and absence of duplicate orders.',
     'How would you simulate a timeout after the order was saved?',
   ])
-  if (!hi && /\b(automati(on|ed)|playwright|selenium|cypress)\b/i.test(skill)) options.unshift([
+  // Sales and marketing automation are workflows, not automated software tests.
+  const testAutomation = /\b(playwright|selenium|cypress|test automation|automated testing|automation testing)\b/i.test(skill)
+    || (/\bautomati(on|ed)\b/i.test(skill) && /\b(QA|software test\w*|SDET|quality assurance)\b/i.test(role))
+  if (!hi && testAutomation) options.unshift([
     `A ${skill} check passes locally but fails intermittently in CI. How would you make the result reliable?`,
     'Compare traces and environment settings. Isolate test data, replace fixed delays with observable conditions and verify stability across repeated runs.',
     'How would you tell a flaky test from a real application defect?',
@@ -93,7 +152,7 @@ export function scenario(job: StudioBrief, skill: string, language: string, inde
   return { question, evaluationCriteria, followUpInstructions }
 }
 
-export function seedQuestions(job: StudioBrief, clientId: number, positionId: number, language: string, difficulty: string) {
+export function seedQuestions(job: StudioBrief, clientId: number, positionId: number, language: string, difficulty: string, format: QuestionFormat = 'Open') {
   const hi = language === 'hi'
   const rows: InterviewQuestion[] = []
   const weight = (code: string) => job.criteria.find(c => c.code === code)?.weight ?? 0
@@ -108,6 +167,16 @@ export function seedQuestions(job: StudioBrief, clientId: number, positionId: nu
     hi ? 'अपने योगदान, काम की अवधि और नतीजे का सत्यापन योग्य उदाहरण।' : 'A specific project, time spent, personal contribution and measurable result. Distinguish team outcomes from individual work.',
     hi ? 'आप क्या अलग करते?' : 'What would you do differently today?')
   const skills = job.skills.filter(s => s.required || weight('preferredSkills') > 0 || !job.criteria.length)
+  if (/\b(sales|business development)\b/i.test(job.title)) {
+    add(hi ? 'ग्राहक की ज़रूरत' : 'Sales discovery',
+      hi ? 'एक नए ग्राहक से पहली बातचीत में आप उनकी ज़रूरत कैसे समझेंगे?' : 'On your first call with a new customer, how would you find out what they need?',
+      hi ? 'ग्राहक का लक्ष्य, अभी की समस्या और अगला कदम स्पष्ट करें।' : 'Explore the customer’s goal and current problem. Agree on a specific next step.',
+      hi ? 'पहला सवाल क्या पूछेंगे?\nबातचीत के बाद क्या करेंगे?' : 'What would you ask first?\nHow would you follow up after the call?')
+    add(hi ? 'बिक्री वार्ता' : 'Sales negotiation',
+      hi ? 'ग्राहक कहता है कि आपका दाम ज़्यादा है। आप क्या कहेंगे?' : 'A customer says your price is too high. How would you respond?',
+      hi ? 'आपत्ति की वजह समझें, ग्राहक के लिए फ़ायदा बताएँ और सहमति की सीमा में विकल्प दें।' : 'Clarify the objection, relate value to the customer’s need and offer options within the approved terms.',
+      hi ? 'अगर ग्राहक छूट ही माँगे तो?\nबात आगे बढ़ी या नहीं, कैसे जानेंगे?' : 'What if the customer insists on a discount?\nHow would you know the discussion went well?')
+  }
   const duties = jobDuties(job)
   if (duties.length) add(hi ? 'मुख्य कार्य' : 'Job responsibilities',
     hi ? `काम है “${duties[0]}”। आपके पहले तीन कदम क्या होंगे?` : `The brief says “${duties[0]}”. What are your first three steps?`,
@@ -132,20 +201,27 @@ export function seedQuestions(job: StudioBrief, clientId: number, positionId: nu
     const q = scenario(job, skill, language, i, i)
     add(skill, q.question, q.evaluationCriteria, q.followUpInstructions)
   }
-  return rows
+  return applyFormat(rows, format)
+}
+
+// Keep the JD topic for each MCQ. The answer key must come from FrevoPilot or the reviewer.
+function applyFormat(rows: InterviewQuestion[], format: QuestionFormat) {
+  return rows.map((row, i) => format === 'MCQ' || (format === 'Mixed' && i % 2 === 0)
+    ? { ...row, ...clearedQuestion('MCQ') } : { ...row, questionType: 'Open' as const })
 }
 
 // Start with job-specific prompts. Large batches rotate through distinct angles
 // even for a role with only a title and no detailed JD.
-export function roomQuestionSeeds(job: StudioBrief, clientId: number, positionId: number, language: string, difficulty: string, count: number) {
+export function roomQuestionSeeds(job: StudioBrief, clientId: number, positionId: number, language: string, difficulty: string, count: number, format: QuestionFormat = 'Open') {
   const seeds = seedQuestions(job, clientId, positionId, language, difficulty)
   const angles = language === 'hi'
     ? ['समय सीमा', 'गुणवत्ता जाँच', 'सीमित बजट', 'प्राथमिकताएँ', 'सहयोग', 'जोखिम', 'अधूरी जानकारी', 'ग्राहक की अपेक्षाएँ', 'सुधार', 'सफलता का माप', 'योजना में बदलाव', 'प्रशिक्षण', 'जवाबदेही', 'संसाधन', 'निर्णय']
     : ['Tight deadlines', 'Quality checks', 'Limited budget', 'Priorities', 'Collaboration', 'Risk', 'Incomplete data', 'Customer needs', 'Improvement', 'Success metrics', 'Changing scope', 'Mentoring', 'Accountability', 'Resource constraints', 'Decision making']
-  return Array.from({ length: Math.min(40, Math.max(1, count)) }, (_, i) => {
+  const rows = Array.from({ length: Math.min(40, Math.max(format === 'Mixed' ? 2 : 1, count)) }, (_, i) => {
     if (seeds[i]) return seeds[i]
     const offset = i - seeds.length
     const skill = clean(angles[Math.floor(offset / 3)] + ' · ' + (job.skills[i % job.skills.length]?.name || job.title), 120)
     return { ...seeds[0], skill, ...scenario(job, skill, language, i, offset % 3) }
   })
+  return applyFormat(rows, format)
 }

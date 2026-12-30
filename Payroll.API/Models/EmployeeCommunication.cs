@@ -426,7 +426,12 @@ public class CommunicationProviderContext
     [JsonIgnore] public string WebhookSecret { get; set; } = string.Empty;
 }
 
-public record CommunicationSendCommand(string Destination, string Subject, string Body, string? ProviderTemplateCode, string LanguageCode);
+public record CommunicationSendCommand(string Destination, string Subject, string Body, string? ProviderTemplateCode, string LanguageCode)
+{
+    public long MessageId { get; init; }
+    public int ClientId { get; init; }
+    public IReadOnlyList<long> AttachmentIds { get; init; } = [];
+}
 public record CommunicationSendResult(bool Success, string ProviderMessageId, string ProviderRequestId, int? HttpStatusCode, string ErrorCode, string ErrorMessage, int SegmentCount = 0, decimal Cost = 0, string Currency = "");
 
 public interface ICommunicationChannelSender

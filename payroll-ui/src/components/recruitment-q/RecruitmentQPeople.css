@@ -14,6 +14,10 @@
 }
 
 .recruitment-q-interview-filter { grid-template-columns: auto minmax(9rem, 1fr) minmax(8rem, 11rem); padding: .65rem .75rem; }
+.recruitment-q-interview-filter:has(.recruitment-q-review-filter) { display: flex; flex-wrap: wrap; }
+.recruitment-q-interview-filter > input { flex: 1.5 1 14rem; }
+.recruitment-q-interview-filter > .ant-select { flex: 1 1 10rem; min-width: 0; }
+.recruitment-q-interview-filter > .recruitment-q-review-filter { flex-basis: 13rem; }
 .recruitment-q-interview-tabs { display: flex; flex-wrap: wrap; align-items: center; gap: .25rem; }
 .recruitment-q-interview-tabs .ant-btn { border-radius: .65rem; }
 .recruitment-q-pipeline-refresh.ant-btn { border-radius: 999px; padding-inline: .75rem; }
@@ -595,6 +599,8 @@
 .recruitment-q-interview-facts { display: grid; gap: .12rem; min-width: 0; margin: 0; font-size: .75rem; }
 .recruitment-q-interview-facts > div { display: flex; gap: .3rem; min-width: 0; }
 .recruitment-q-interview-facts dt { color: var(--q-muted); flex: 0 0 auto; font-weight: 650; }
+.recruitment-q-interview-facts dt svg.module-artwork { display: inline-block; width: 1.1rem; height: 1.1rem; vertical-align: middle; }
+.recruitment-q-interview-facts dd a { color: var(--q-accent-ink); text-decoration: underline; text-underline-offset: 2px; }
 .recruitment-q-interview-facts dd { margin: 0; min-width: 0; overflow-wrap: anywhere; }
 .recruitment-q-people-modal-actions { display: flex; justify-content: flex-end; flex-wrap: wrap; gap: .5rem; margin-top: 1rem; }
 .recruitment-q-interview-person strong { font-weight: 700; }

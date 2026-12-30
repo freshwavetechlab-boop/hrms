@@ -28,6 +28,7 @@ public sealed partial class InternalInterviewRepository
         RequireOpen(await ContextAsync(db, session.InterviewId, tx), session, Now);
         var question = await db.QuerySingleOrDefaultAsync<InternalInterviewEvent>("SELECT * FROM recruitment_internal_interview_events WHERE InterviewId=@Id AND Kind='question' ORDER BY Id DESC LIMIT 1", new { Id = session.InterviewId }, tx);
         Require(question?.Id == questionId, "The current question changed.", 409);
+        Require(ChoiceQuestion(session.Questions, question!) is null, "Choose one of the displayed options.", 409);
         var key = "voice:" + questionId;
         var started = await db.ExecuteScalarAsync<DateTime?>("SELECT CreatedAtUtc FROM recruitment_internal_interview_events WHERE InterviewId=@Id AND EventKey=@Key", new { Id = session.InterviewId, Key = key }, tx);
         Require(Now <= AnswerDeadline(question!.CreatedAtUtc, AnswerWindow(session), started), "Voice input arrived after the answer window closed.", 409);
@@ -38,6 +39,33 @@ public sealed partial class InternalInterviewRepository
     {
         await using var db = Db();
         return await db.QuerySingleOrDefaultAsync<InternalInterviewEvent>("SELECT * FROM recruitment_internal_interview_events WHERE InterviewId=@Id AND Kind='question' ORDER BY Id DESC LIMIT 1", new { Id = access.Context.InterviewId });
+    }
+    // A clarification is a different reading of the same turn. It never creates an
+    // answer, a new timer, an additional voice grace period or a scored event.
+    internal async Task<InternalInterviewEvent> PendingAiQuestionAsync(InterviewAccess access, long questionId)
+    {
+        var session = access.Session;
+        Require(access.IsCandidate && session.Status == "Live" && session.Control == "AI" && session.TranscriptionConsent,
+            "A live FrevoPilot turn with candidate consent is required.", 403);
+        RequireOpen(access.Context, session, Now);
+        await using var db = Db();
+        var id = access.Context.InterviewId;
+        using var result = await db.QueryMultipleAsync("""
+            SELECT * FROM recruitment_internal_interview_events WHERE InterviewId=@id AND Kind='question' ORDER BY Id DESC LIMIT 1;
+            SELECT MIN(CreatedAtUtc) FROM recruitment_internal_interview_events
+                WHERE InterviewId=@id AND QuestionEventId=@questionId AND Kind='voice-parsing';
+            SELECT EXISTS(SELECT 1 FROM recruitment_internal_interview_events WHERE InterviewId=@id
+                AND ((QuestionEventId=@questionId AND Kind IN ('answer','answer-timeout'))
+                    OR (Id>@questionId AND Kind IN ('questions-finished','session-human','session-ai'))));
+            """, new { id, questionId });
+        var current = await result.ReadSingleOrDefaultAsync<InternalInterviewEvent>();
+        var voiceAt = await result.ReadSingleAsync<DateTime?>();
+        var closed = await result.ReadSingleAsync<bool>();
+        Require(current?.Id == questionId && current.Actor == "ai-assistant" && !closed &&
+            Now <= AnswerDeadline(current.CreatedAtUtc, AnswerWindow(session), voiceAt),
+            "This question is no longer open.", 409);
+        Require(ChoiceQuestion(session.Questions, current!) is null, "Replay the multiple-choice question to hear it again.", 409);
+        return current!;
     }
     public async Task<InternalInterviewEvent> SpokenQuestionAsync(InterviewAccess access, long eventId)
     {

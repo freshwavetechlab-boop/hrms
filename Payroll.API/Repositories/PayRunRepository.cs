@@ -1508,6 +1508,7 @@ WHERE Id=@Id AND ClientId=@ClientId AND TravelAdvanceId IS NULL AND Status != 'A
 
         // Never mutate a policy shared by other employees or revision previews.
         var employeeCap = EmployeePfCoverage.Capping(personalJson);
+        period = ResolveGlobalPfSplit(period, employeeCap);
         if (employeeCap is null && period.Versions.All(version => version.ClientId == 0)) return period;
         var enabled = employeeCap ?? structure.PfCappingEnabled;
         PfContributionRule BindCap(PfContributionRule rule)
@@ -3424,7 +3425,7 @@ WHERE e.ClientId=@ClientId AND e.Id IN @EmployeeIds", new { ClientId = clientId,
                     globalByScope[key] = versions = ApplicableGlobalPfVersions(setup, structure, globalCeilings, start, end);
             }
             if (versions.Count == 0) continue;
-            employee.PfPolicyPeriod = new(start, end, versions, []);
+            employee.PfPolicyPeriod = ResolveGlobalPfSplit(new(start, end, versions, []), EmployeePfCoverage.Capping(employee.PersonalJson));
         }
         var splitEmployees = employees.Where(e => e.PfPolicyPeriod is { Versions.Count: > 1 } period
             && previewAttendance?.UsesScenario(period) != true).ToList();

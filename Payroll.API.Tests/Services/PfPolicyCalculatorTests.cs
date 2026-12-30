@@ -203,6 +203,53 @@ public class PfPolicyCalculatorTests
     }
 
     [Fact]
+    public void GlobalCeilingOnlyChangeUsesMonthlyDutyForUncappedPayrollAndRevision()
+    {
+        PfWageCeilingVersion[] ceilings = [new("g1", 1, Start, 15000), new("g2", 2, Start.AddDays(16), 25000)];
+        var run = Build(17, null, globalCeilings: ceilings, basic: 19306, pfCappingEnabled: false, divisor: 26);
+        using var json = JsonDocument.Parse(run.DetailsJson);
+        var lines = json.RootElement.EnumerateArray().ToDictionary(line => line.GetProperty("Id").GetString()!);
+        Assert.Equal(1514.78m, lines["PF"].GetProperty("amount").GetDecimal());
+        Assert.Equal(1641.01m, lines["EPF_ER"].GetProperty("amount").GetDecimal());
+        Assert.Single(lines["PF"].GetProperty("pfPolicy").GetProperty("Segments").EnumerateArray());
+        Build(26, null, globalCeilings: ceilings, basic: 19306, divisor: 26, checkRevision: true, pfCappingEnabled: false);
+        var capped = Assert.Throws<TargetInvocationException>(() => Build(17, null, globalCeilings: ceilings, basic: 19306,
+            divisor: 26, pfCappingEnabled: false, personalJson: """{"pfCappingEnabled":true}"""));
+        Assert.Contains("daily payable days", capped.InnerException!.Message);
+    }
+
+    [Fact]
+    public void OnlyEquivalentUncappedGlobalVersionsShareTheMonthlyBase()
+    {
+        PfPolicyVersion Global(int number, DateOnly from, decimal cap)
+        {
+            var v = Version(number, from, cap, employer: true);
+            return v with { ClientId = 0, BaseComponentCode = "BASIC+DA",
+                Contributions = v.Contributions.Select(r => r with { GlobalWageCeiling = cap }).ToList() };
+        }
+        var first = Global(1, Start, 15000m);
+        var last = Global(2, Start.AddDays(16), 25000m);
+        var source = new PfPolicyPeriod(Start, End, [first, last], []);
+        Assert.Same(source, PayRunRepository.ResolveGlobalPfSplit(source, null));
+        var monthly = PayRunRepository.ResolveGlobalPfSplit(source, false);
+        Assert.Null(Assert.Single(monthly.Versions).Contributions[0].MonthlyWageCeiling);
+        Assert.Equal(25000m, monthly.Versions[0].Contributions[0].GlobalWageCeiling);
+        Assert.Equal(15000m, first.Contributions[0].MonthlyWageCeiling);
+        var preview = new PayrollSimulationResult();
+        Assert.Same(monthly, PayRunRepository.ApplyPfPreviewAttendance(preview, monthly, 26, 17, null));
+        Assert.Null(preview.PfPreviewSplit);
+        Assert.Equal(1514.78m, PfPolicyCalculator.Calculate(monthly, "1", "109", "PF", "PF Employee",
+            new Dictionary<string, decimal> { ["BASIC"] = 18320m, ["DA"] = 986m }, 26, 17)!.Contribution);
+        foreach (var changed in new[] { last with { ClientId = 11 }, last with { BaseComponentCode = "BASIC" },
+            last with { EdliMonthlyWageCeiling = 15000 }, last with { Contributions = [last.Contributions[0], last.Contributions[1] with { RatePercent = 12 }] },
+            last with { Contributions = [last.Contributions[0] with { RoundToDigits = 0 }, last.Contributions[1]] } })
+        {
+            var split = source with { Versions = [first, changed] };
+            Assert.Same(split, PayRunRepository.ResolveGlobalPfSplit(split, false));
+        }
+    }
+
+    [Fact]
     public void UncappedFormulaUsesActualWagesAcrossThresholdChanges()
     {
         var run = Build(30, null, globalCeilings: [new("g1", 1, Start, 15000), new("g2", 2, Start.AddDays(16), 25000)], basic: 45000);
@@ -430,7 +477,7 @@ public class PfPolicyCalculatorTests
     private static PayRunEmployee Build(decimal paid, PfPolicyPeriod? period, bool removePf = false, bool reclassifyPf = false,
         IReadOnlyList<PfWageCeilingVersion>? globalCeilings = null, string personalJson = "{}", int basic = 15414, bool checkRevision = false,
         string employeeFormula = "BASIC * 12%", string employerFormula = "BASIC * 13%", bool? pfCappingEnabled = null,
-        Dictionary<int, PayRunRepository.SalaryComponentPreview>? previews = null)
+        Dictionary<int, PayRunRepository.SalaryComponentPreview>? previews = null, int divisor = 30)
     {
         var repo = typeof(PayRunRepository); var sourceType = repo.GetNestedType("PayRunSourceEmployee", BindingFlags.NonPublic)!;
         var source = Activator.CreateInstance(sourceType)!;
@@ -453,11 +500,11 @@ public class PfPolicyCalculatorTests
                 .Invoke(null, [parsed, structures[0], globalCeilings, Start, End, null])!;
             Set("PfPolicyPeriod", new PfPolicyPeriod(Start, End, versions, Days(defaultPaid: paid == 0 ? 0 : 1)));
         }
-        var run = (PayRunEmployee)repo.GetMethod("BuildEmployee", privateStatic)!.Invoke(null, [0, source, setup, "2026-09", 30, paid, paid, Array.Empty<PayrollAdjustment>(), 0m, 0m, 0m, false, "TDS"])!;
+        var run = (PayRunEmployee)repo.GetMethod("BuildEmployee", privateStatic)!.Invoke(null, [0, source, setup, "2026-09", divisor, paid, paid, Array.Empty<PayrollAdjustment>(), 0m, 0m, 0m, false, "TDS"])!;
         if (checkRevision || previews is not null)
         {
             var revision = ((decimal Ctc, decimal Net, decimal Gross))repo.GetMethod("CalculateRevisionCompensation", privateStatic)!
-                .Invoke(null, [source, parsed, new LocationSalaryRulesDocument { ClientId = 11 }, new Dictionary<int, WorkLocation>(), "2026-09", 30, null, previews])!;
+                .Invoke(null, [source, parsed, new LocationSalaryRulesDocument { ClientId = 11 }, new Dictionary<int, WorkLocation>(), "2026-09", divisor, null, previews])!;
             if (!checkRevision) return run;
             Assert.Equal(run.GrossPay, revision.Gross);
             Assert.Equal(run.NetPay, revision.Net);

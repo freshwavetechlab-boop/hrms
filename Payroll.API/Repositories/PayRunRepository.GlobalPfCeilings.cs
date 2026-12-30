@@ -128,6 +128,39 @@ public partial class PayRunRepository
     private static decimal? TemplatePfCeiling(bool? enabled, decimal? formulaCap, decimal? policyCap) =>
         enabled switch { false => null, true => formulaCap ?? policyCap, null => formulaCap };
 
+    // A global ceiling revision is not a change in wages for an uncapped employee.
+    // Resolve this before requiring daily attendance, and never rewrite shared policy versions.
+    internal static PfPolicyPeriod ResolveGlobalPfSplit(PfPolicyPeriod period, bool? employeeCap)
+    {
+        if (period.Versions.Count < 2 || employeeCap == true) return period;
+        var first = period.Versions[0];
+        if (first.EffectiveFrom > period.Start || first.Contributions.Count == 0) return period;
+        foreach (var version in period.Versions)
+        {
+            if (version.ClientId != 0 || version.EdliMonthlyWageCeiling.HasValue ||
+                version.SalaryStructureId != first.SalaryStructureId || version.BaseComponentCode != first.BaseComponentCode ||
+                version.CeilingBasis != first.CeilingBasis || version.Contributions.Count != first.Contributions.Count)
+                return period;
+            for (var i = 0; i < version.Contributions.Count; i++)
+            {
+                var rule = version.Contributions[i];
+                var original = first.Contributions[i];
+                if (rule.GlobalWageCeiling is null || employeeCap != false && rule.MonthlyWageCeiling.HasValue ||
+                    rule.ComponentId != original.ComponentId || rule.ComponentCode != original.ComponentCode ||
+                    rule.StatutoryType != original.StatutoryType || rule.RatePercent != original.RatePercent ||
+                    rule.RoundToDigits != original.RoundToDigits) return period;
+            }
+        }
+
+        // Carry the month-end ceiling for PF_MONTHLY_CEILING even though it doesn't cap these contributions.
+        var last = period.Versions[^1];
+        var monthly = first with { Contributions = first.Contributions.Select((rule, i) => rule with
+        {
+            GlobalWageCeiling = last.Contributions[i].GlobalWageCeiling, MonthlyWageCeiling = null
+        }).ToList() };
+        return period with { Versions = [monthly], Days = [], PreviewPayableByVersion = null };
+    }
+
     private static string? PfCappingStatus(List<PayrollComponent> components, IEnumerable<SalaryStructureSetup> structures, string? personalJson)
     {
         var employeeCap = EmployeePfCoverage.Capping(personalJson);

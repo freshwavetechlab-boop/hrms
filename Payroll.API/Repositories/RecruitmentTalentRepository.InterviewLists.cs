@@ -19,9 +19,10 @@ public sealed partial class RecruitmentTalentRepository
     private const string InterviewCardKey = "CASE WHEN i.ApplicationId>0 AND i.IsStandalone=FALSE THEN i.ApplicationId ELSE -CAST(i.Id AS SIGNED) END";
 
     public async Task<RecruitmentInterviewsPage> GetInterviewsPageAsync(AuthUser user, int clientId, int? page, int? pageSize,
-        string? search, string? status, CancellationToken cancellationToken, bool groupByApplication = false)
+        string? search, string? status, CancellationToken cancellationToken, bool groupByApplication = false, string? review = null)
     {
-        var result = new RecruitmentInterviewsPage { PageSize = Math.Clamp(pageSize ?? 25, 1, 100), GroupedByApplication = groupByApplication };
+        var result = new RecruitmentInterviewsPage { PageSize = Math.Clamp(pageSize ?? 25, 1, 100), GroupedByApplication = groupByApplication,
+            ReviewFilter = review?.Trim() ?? "" };
         if (!CanReadInterviewClient(user, clientId)) return result;
 
         await using var db = Db();
@@ -52,9 +53,20 @@ public sealed partial class RecruitmentTalentRepository
                                 WHERE pm.InterviewId=i.Id AND LOCATE(LOWER(@Search),LOWER(COALESCE(NULLIF(u.DisplayName,''),u.Email,'Panel member')))>0))
                 """;
         }
+        // A filter can match an earlier round. Apply it before counting and paging, then
+        // return every permitted round on that card, just as for status or panel searches.
+        Dictionary<long, InterviewReviewCounts>? reviews = null;
+        if (result.ReviewFilter.Length > 0)
+        {
+            reviews = await InterviewReviewCountsAsync(db, user, parameters, scope, cancellationToken);
+            var matches = reviews.Values.Where(counts => MatchesReview(counts, result.ReviewFilter)).Select(c => c.InterviewId).ToArray();
+            if (matches.Length == 0) return result;
+            parameters.Add("MatchingReviews", matches);
+            filters += " AND i.Id IN @MatchingReviews";
+        }
         result.Total = groupByApplication
             ? await db.ExecuteScalarAsync<long>(new CommandDefinition($"SELECT COUNT(DISTINCT {InterviewCardKey})" + source + filters, parameters, cancellationToken: cancellationToken))
-            : string.IsNullOrEmpty(term)
+            : string.IsNullOrEmpty(term) && reviews is null
             ? statuses.Where(row => string.IsNullOrEmpty(selectedStatus) || row.Status.Equals(selectedStatus, StringComparison.OrdinalIgnoreCase)).Sum(row => row.Total)
             : await db.ExecuteScalarAsync<long>(new CommandDefinition("SELECT COUNT(*)" + source + filters, parameters, cancellationToken: cancellationToken));
         if (result.Total == 0) return result;
@@ -76,7 +88,77 @@ public sealed partial class RecruitmentTalentRepository
         result.Rows = (await InterviewRowsAsync(db, user, null, null, IsPanelScoped(user) ? user.Id : null, clientId,
             interviewIds: ids, cancellationToken: cancellationToken)).OrderByDescending(row => row.ScheduledStart).ThenByDescending(row => row.Id).ToArray();
         if (groupByApplication) await LoadInterviewProgressAsync(db, result.Rows, cancellationToken);
+        if (groupByApplication || reviews != null)
+        {
+            var rooms = result.Rows.Where(row => row.Mode == "Virtual" && row.LocationOrLink == InternalInterviewPolicy.InternalDestination
+                && row.ApplicationId > 0 && row.RoomClosed).ToArray();
+            if (rooms.Length > 0)
+            {
+                parameters.Add("ReviewRooms", rooms.Select(row => row.Id).ToArray());
+                reviews ??= await InterviewReviewCountsAsync(db, user, parameters, scope + " AND i.Id IN @ReviewRooms", cancellationToken);
+                foreach (var room in rooms) room.AnswerReview = reviews.GetValueOrDefault(room.Id);
+            }
+        }
         return result;
+    }
+
+    internal static bool MatchesReview(InterviewReviewCounts counts, string filter) => filter switch
+    {
+        "verify" => counts.Verify > 0,
+        "cited" => counts.Cited > 0,
+        "pending" => counts.Pending > 0,
+        "manual" => counts.Manual > 0,
+        _ => false
+    };
+
+    private static async Task<Dictionary<long, InterviewReviewCounts>> InterviewReviewCountsAsync(MySqlConnection db,
+        AuthUser user, DynamicParameters parameters, string scope, CancellationToken ct)
+    {
+        // A decision approver may see a scheduling card without access to the room report.
+        if (!InternalInterviewPolicy.CanManage(user) && !InternalInterviewPolicy.IsSuperAdmin(user))
+        {
+            if (!InternalInterviewPolicy.Has(user, "recruitment.interview.panel")) return [];
+            scope += " AND EXISTS(SELECT 1 FROM recruitment_interview_panel_members m WHERE m.InterviewId=i.Id AND m.PanelUserId=@UserId)";
+        }
+        if (!await db.ExecuteScalarAsync<bool>(new CommandDefinition("""
+            SELECT COUNT(*)=2 FROM information_schema.tables WHERE table_schema=DATABASE()
+            AND table_name IN ('recruitment_internal_interview_sessions','recruitment_internal_interview_events')
+            """, cancellationToken: ct))) return [];
+        parameters.Add("RoomDestination", InternalInterviewPolicy.InternalDestination);
+        // The worker validates the exact criterion against the immutable question snapshot
+        // before storing a draft. Count answers once, even with two notes or multiple retries.
+        // No transcript, observation, browser event or question bank text leaves this query.
+        var counts = await db.QueryAsync<InterviewReviewCounts>(new CommandDefinition($"""
+            SELECT i.Id InterviewId, COUNT(DISTINCT ans.Id) Answered,
+                COUNT(DISTINCT IF(n.Category IN ('mcqCorrect','mcqIncorrect'),ans.Id,NULL)) McqGraded,
+                COUNT(DISTINCT IF(n.Category='mcqCorrect',ans.Id,NULL)) McqCorrect,
+                COUNT(DISTINCT IF(n.Category='skillEvidence' AND LENGTH(TRIM(n.Criterion))>0,ans.Id,NULL)) Cited,
+                COUNT(DISTINCT IF(n.Category IN ('needsHumanReview','inconsistency'),ans.Id,NULL)) Verify,
+                COUNT(DISTINCT IF(r.Id IS NULL AND f.Id IS NULL,ans.Id,NULL)) Pending,
+                COUNT(DISTINCT IF(r.Id IS NOT NULL OR f.Id IS NOT NULL,ans.Id,NULL))
+                    - COUNT(DISTINCT IF(n.Category IS NOT NULL,ans.Id,NULL)) Manual
+            {InterviewScopeJoin}
+            JOIN recruitment_internal_interview_sessions s ON s.InterviewId=i.Id AND s.Status='Completed'
+                AND s.TranscriptionConsent=TRUE AND s.MediaState<>'Purged' AND s.RetainUntilUtc>UTC_TIMESTAMP(6)
+            JOIN recruitment_internal_interview_events ans ON ans.InterviewId=i.Id AND ans.Kind='answer' AND ans.Actor='candidate'
+            JOIN recruitment_internal_interview_events q ON q.Id=ans.QuestionEventId AND q.InterviewId=i.Id AND q.Kind='question'
+            LEFT JOIN recruitment_internal_interview_events r ON r.InterviewId=i.Id AND r.EventKey=CONCAT('review:',ans.Id)
+                AND r.Kind='ai-review' AND r.Actor='ai-assistant' AND r.QuestionEventId=q.Id
+            LEFT JOIN recruitment_internal_interview_events f ON r.Id IS NULL AND f.InterviewId=i.Id
+                AND f.Kind='ai-error' AND f.EventKey LIKE CONCAT('review:',ans.Id,':failed:%')
+            LEFT JOIN JSON_TABLE(IF(JSON_VALID(r.Text),r.Text,'[]'),'$[*]' COLUMNS(
+                QuestionId BIGINT PATH '$.questionEventId', AnswerId BIGINT PATH '$.answerEventId',
+                Category VARCHAR(32) PATH '$.kind', Criterion VARCHAR(240) PATH '$.criterionQuote',
+                Excerpt VARCHAR(600) PATH '$.evidenceQuote')) n
+                ON n.QuestionId=q.Id AND n.AnswerId=ans.Id AND LENGTH(TRIM(n.Excerpt))>0
+                    AND LOCATE(CAST(n.Excerpt AS BINARY),CAST(ans.Text AS BINARY))>0
+                    AND (n.Category IN ('skillEvidence','needsHumanReview','inconsistency','answerSummary')
+                        OR (r.Source='answer-key' AND n.Category IN ('mcqCorrect','mcqIncorrect')
+                            AND CAST(n.Excerpt AS BINARY)=CAST(ans.Text AS BINARY)))
+            {scope} AND i.ApplicationId>0 AND i.Mode='Virtual' AND i.LocationOrLink=@RoomDestination
+            GROUP BY i.Id
+            """, parameters, cancellationToken: ct));
+        return counts.ToDictionary(c => c.InterviewId);
     }
 
     private static async Task LoadInterviewProgressAsync(MySqlConnection db, IReadOnlyList<RecruitmentInterview> rows, CancellationToken cancellationToken)

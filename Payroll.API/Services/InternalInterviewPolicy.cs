@@ -8,7 +8,8 @@ public static class InternalInterviewPolicy
     public const string InternalDestination = "Internal HRMS interview";
     public static bool UsesFrevoVideo(InternalInterviewContext context) => context.Mode == "Virtual" && context.LocationOrLink == InternalDestination;
     public static readonly string[] BrowserEvents = ["focus", "blur", "visibility-hidden", "visibility-visible", "fullscreen-exit", "camera-off", "camera-on", "microphone-off", "microphone-on", "device-disconnected", "connection-lost", "reconnected", "copy", "paste", "page-exit", "page-reload",
-        "question-hidden", "question-window", "screen-on", "screen-off", "screen-window", "screen-tab", "screen-monitor", "window-resized"];
+        "question-hidden", "question-window", "screen-on", "screen-off", "screen-window", "screen-tab", "screen-monitor", "window-resized",
+        "frame-empty", "frame-multiple", "frame-single", "frame-check-off", "frame-unavailable"];
     public static bool Has(AuthUser user, params string[] permissions) => user.IsActive && permissions.Any(p => user.Permissions.Contains(p, StringComparer.OrdinalIgnoreCase));
     public static bool CanManage(AuthUser user) => Has(user, "recruitment.interview.schedule", "recruitment.manage", "settings.manage");
     public static bool CanAccess(AuthUser user, InternalInterviewContext context) =>
@@ -23,9 +24,11 @@ public static class InternalInterviewPolicy
         && !Terminal(context.InterviewStatus) && ScheduleUtc(context.ScheduledEnd, context.TimeZoneId) > now
         && (session.ScheduledStartUtc != ScheduleUtc(context.ScheduledStart, context.TimeZoneId) || session.ScheduledEndUtc != ScheduleUtc(context.ScheduledEnd, context.TimeZoneId));
 
-    public static void ValidateConfiguration(InternalInterviewConfiguration value)
+    public static void ValidateConfiguration(InternalInterviewConfiguration value, int privateCount = 0)
     {
         Require(value.Mode is "Human" or "AI" or "Hybrid", "Select Human, AI or Hybrid interview mode.");
+        Require(value.QuestionFormat is "Open" or "MCQ" or "Mixed", "Choose open-ended, MCQ only or mixed questions.");
+        Require(value.QuestionFormat != "Mixed" || value.MaxQuestions >= 2, "A mixed interview needs at least two questions.");
         Require(SupportedDifficulty(value.Difficulty), "Select a supported difficulty.");
         Require(value.Language is "en" or "hi", "Select English or Hindi.");
         Require(value.MaxQuestions is >= 1 and <= 40, "Maximum questions must be between 1 and 40.");
@@ -34,11 +37,55 @@ public static class InternalInterviewPolicy
         Require(value.QuestionIds is not null && value.QuestionIds.Count <= 40 && value.QuestionIds.All(id => id > 0)
             && value.QuestionIds.Distinct().Count() == value.QuestionIds.Count, "Choose at most 40 distinct questions.");
         Require(!value.RoomTranscriptEnabled || value.TranscriptionEnabled, "A room transcript requires transcription consent.");
-        Require(value.Mode == "Human" || (value.QuestionIds!.Count > 0 && value.TranscriptionEnabled), "AI/hybrid interviews require a question set and consent to saving answers for review.");
+        Require(privateCount == 0 || (privateCount > 0 && value.Mode != "Human"
+            && privateCount + value.QuestionIds!.Count <= value.MaxQuestions), "Include all round questions within the AI interview limit.");
+        Require(value.Mode == "Human" || ((value.QuestionIds!.Count > 0 || privateCount > 0) && value.TranscriptionEnabled), "AI/hybrid interviews require a question set and consent to saving answers for review.");
     }
 
-    public static void ValidateQuestion(InterviewQuestion question)
+    internal static void ValidateQuestionFormat(InternalInterviewConfiguration config, IReadOnlyList<InterviewQuestion> questions)
     {
+        if (config.Mode == "Human") return;
+        foreach (var q in questions) ValidateChoiceSet(q);
+        var included = questions.Take(config.MaxQuestions).ToArray();
+        var mcqs = included.Count(q => q.QuestionType == "MCQ");
+        Require(config.QuestionFormat switch
+        {
+            "Open" => questions.All(q => q.QuestionType == "Open"),
+            "MCQ" => questions.Count > 0 && questions.All(q => q.QuestionType == "MCQ"),
+            "Mixed" => mcqs > 0 && mcqs < included.Length,
+            _ => false
+        }, "Match the selected question format. Mixed interviews need both question types within the question limit.");
+        if (config.QuestionFormat == "MCQ") config.FollowUpLimit = 0;
+    }
+
+    internal static string[] NormalizeChoices(string[]? options, int? correct, int errorCode = 400)
+    {
+        if (options is not { Length: 4 } || correct is not (>= 0 and <= 3) ||
+            options.Any(x => string.IsNullOrWhiteSpace(x) || x.Trim().Length > 300 || x.Trim().Any(char.IsControl)))
+            throw new InternalInterviewException(errorCode, "Provide four choices of up to 300 characters and select one correct answer.");
+        var clean = options.Select(x => x.Trim()).ToArray();
+        Require(clean.DistinctBy(Repositories.InternalInterviewRepository.QuestionIdentity).Count() == 4,
+            "Each choice must be different.", errorCode);
+        return clean;
+    }
+
+    private static void ValidateChoiceSet(InterviewQuestion question)
+    {
+        question.Options ??= [];
+        if (question.QuestionType == "MCQ")
+        {
+            question.Options = NormalizeChoices(question.Options, question.CorrectOptionIndex);
+            Require(string.IsNullOrWhiteSpace(question.FollowUpInstructions), "Multiple-choice questions cannot have follow-ups.");
+        }
+        else Require(question.QuestionType == "Open" && question.Options.Length == 0 && question.CorrectOptionIndex is null,
+            "Only multiple-choice questions can include choices or an answer key.");
+    }
+
+    public static void ValidateQuestion(InterviewQuestion question, bool roomOnly = false)
+    {
+        ValidateChoiceSet(question);
+        Require(roomOnly || (question.Id >= 0 && question.RoundVersion is null && question.Approach is null && question.EvidenceSource is null),
+            "Private interview questions cannot be saved to the shared job bank.");
         Require(question.ClientId > 0 && question.PositionId > 0, "A client and position are required.");
         Require(!string.IsNullOrWhiteSpace(question.Skill) && question.Skill.Length <= 120, "Enter a skill of at most 120 characters.");
         Require(!string.IsNullOrWhiteSpace(question.Question) && question.Question.Length <= 2000, "Enter a question of at most 2000 characters.");
@@ -132,6 +179,10 @@ public static class InternalInterviewPolicy
         if (BrowserEvents.Contains(input.Kind, StringComparer.Ordinal))
         {
             Require(access.IsCandidate && access.Session.ConsentAtUtc.HasValue, "Only a consented candidate may submit browser events.", 403);
+            if (input.Kind.StartsWith("frame-", StringComparison.Ordinal))
+                Require(access.Session.Status == "Live" && access.Session.TranscriptionConsent
+                    && access.Session.Configuration.Mode is "AI" or "Hybrid" && access.Session.Control == "AI",
+                    "Framing reports are limited to guided questions.", 403);
             Require(input.Text!.Length == 0 && input.QuestionEventId is null, "Browser evidence must not contain clipboard contents or arbitrary payloads.");
             return;
         }

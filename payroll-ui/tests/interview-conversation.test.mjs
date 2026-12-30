@@ -33,7 +33,7 @@ function load() {
   } })
   vm.runInContext(compiled, context)
   const start = () => context.exports.recordMeetingAnswer(media, 15, result => results.push(result))
-  return { ...context.exports, start, results, stream, get tap() { return tap }, get recorder() { return recorder }, get timeout() { return timeout } }
+  return { ...context.exports, media, start, results, stream, get tap() { return tap }, get recorder() { return recorder }, get timeout() { return timeout } }
 }
 
 test('a follow-up has a separate answer, never counts as a new main question', () => {
@@ -87,4 +87,65 @@ test('mute discards the current clip, cancellation cannot deliver late audio, ti
   current.finish()
   assert.equal(t.results.length, 2)
   assert.ok(t.results[1] instanceof Blob)
+})
+
+test('interruption ignores short clicks, hum, hiss and low echo, then preserves the first syllable in a mono WAV', async () => {
+  const t = load()
+  let recording
+  const release = t.interruptOnSpeech(t.media, () => .68, frames => {
+    recording = t.recordMeetingAnswer(t.media, 15, clip => t.results.push(clip), frames)
+  })
+  const send = (amp, hz = 200) => {
+    const pcm = Int16Array.from({length: 320}, (_, i) => amp * Math.sin(i * Math.PI * hz / 8000))
+    t.tap.frame(pcm)
+    pcm.fill(0) // the actual sender transfers and detaches its source buffer
+  }
+  for (let i = 0; i < 18; i++) send(640, 280)
+  for (let i = 0; i < 18; i++) send(3800, 50)
+  for (let i = 0; i < 18; i++) send(2800, 4800)
+  for (let i = 0; i < 3; i++) send(3800)
+  for (let i = 0; i < 12; i++) send(0)
+  assert.equal(recording, undefined)
+  for (let i = 0; i < 8; i++) send(1900 + i * 180)
+  assert.ok(recording)
+  release()
+  assert.equal(t.timeout.delay, 14760)
+  for (let i = 0; i < 16; i++) send(2900)
+  for (let i = 0; i < 70; i++) send(0)
+  recording.finish()
+  assert.equal(t.results.length, 1)
+  assert.equal(t.results[0].type, 'audio/wav')
+  const wav = new DataView(await t.results[0].arrayBuffer())
+  assert.equal(wav.getUint32(24, true), 16000)
+  assert.equal(wav.getUint16(22, true), 1)
+  assert.equal(wav.getUint32(40, true), 98 * 640)
+  assert.equal(wav.getInt16(44 + 4 * 640 + 40, true), 1900)
+  assert.equal(t.timeout, undefined)
+  assert.equal(t.tap, undefined)
+})
+
+test('cancelling the interruption monitor or muting mid-answer never delivers audio', () => {
+  const t = load()
+  const release = t.interruptOnSpeech(t.media, () => 0, assert.fail)
+  t.tap.frame(new Int16Array(320))
+  release()
+  assert.equal(t.tap, undefined)
+  const answer = t.recordMeetingAnswer(t.media, 30, value => t.results.push(value), [new Int16Array(320)])
+  t.tap.cancel()
+  answer.finish()
+  assert.equal(t.tap, undefined)
+  assert.equal(t.timeout, undefined)
+  assert.equal(t.results.length, 1)
+  assert.match(t.results[0].message, /discarded/)
+})
+
+test('interrupted answers can use the entire 15-minute allowance under the speech upload cap', async () => {
+  const t = load()
+  const pcm = new Int16Array(320).fill(3500)
+  t.recordMeetingAnswer(t.media, 900, value => t.results.push(value), [pcm])
+  for (let i = 1; i < 45000; i++) t.tap.frame(pcm)
+  assert.equal(t.results.length, 1)
+  assert.ok(t.results[0].size < 12 * 1024 * 1024)
+  const header = new DataView(await t.results[0].slice(0, 44).arrayBuffer())
+  assert.equal(header.getUint32(40, true) / header.getUint32(28, true), 900)
 })

@@ -1,0 +1,52 @@
+.fm-grid .fm-pilot-stage { background:#d7eaf1; container-type:size; }
+.fm-grid.focused.fm-with-pilot {
+  grid-template-columns:minmax(0,1fr) minmax(145px,24%);
+  grid-template-rows:repeat(3,minmax(105px,1fr));
+}
+.fm-grid.focused.fm-with-pilot .fm-pilot-stage { grid-area:1 / 1 / -1 / 2; }
+.fm-grid.focused.fm-with-pilot .iv-tile:not(.fm-pilot-stage) { grid-column:2; }
+.fm-grid.focused.fm-with-pilot[data-tiles="2"] { grid-template-rows:repeat(2,minmax(70px,1fr)); }
+/* Beside the question rail a portrait tablet has room for one performer
+   above the participant strip, not a narrow vertical crop of the face. */
+@media (min-width:761px) and (max-width:1010px) and (min-height:610px) {
+  .fm-call .fm-grid.focused.fm-with-pilot {
+    grid-template-columns:repeat(2,minmax(0,1fr));
+    grid-template-rows:minmax(240px,1fr) minmax(100px,24%);
+  }
+  .fm-grid.focused.fm-with-pilot .fm-pilot-stage { grid-area:1 / 1 / 2 / 3; }
+  .fm-grid.focused.fm-with-pilot .iv-tile:not(.fm-pilot-stage) { grid-column:auto; }
+}
+.pilot-scene {
+  position:absolute; inset:0; isolation:isolate; overflow:hidden;
+  background:#d9cec0 url('/assets/frevopilot-office.webp') center / cover no-repeat;
+}
+.pilot-scene .pilot-actor { position:absolute; inset:0; width:100%; height:100%; display:block; }
+.pilot-scene:not([data-renderer="3d"]) .pilot-actor { visibility:hidden; }
+.pilot-standby {
+  position:absolute; inset:0; width:100%; height:100%; object-fit:cover; object-position:50% 12%;
+}
+.pilot-scene .pilot-view {
+  position:absolute; top:14px; right:14px; border:1px solid #fff7; border-radius:18px;
+  color:#fff; background:#142336cb; padding:7px 12px; line-height:1.3; font-size:12px;
+  cursor:pointer;
+}
+.pilot-view:focus-visible { outline:3px solid white; outline-offset:2px; }
+@container (width < 365px) or (height < 320px) {
+  .pilot-scene .pilot-view { inset:auto 4px 4px auto; font-size:10px; padding:4px 7px; }
+}
+.pilot-caption {
+  position:absolute; left:14px; top:14px; padding:7px 12px; background:#fffC;
+  box-shadow:0 3px 12px #10457c13; border-radius:13px; border:1px solid #fffe;
+  font:13px/1.35 "Segoe UI",sans-serif; color:#12335b; display:grid;
+}
+.pilot-caption span { font-size:11px; color:#2b567c; }
+.pilot-caption span::before { content:""; display:inline-block; width:7px; height:7px; border-radius:50%; background:#5183b6; margin-right:6px; }
+.speaking .pilot-caption span::before,.listening .pilot-caption span::before { background:#008673; }
+@container (width < 365px) or (height < 320px) {
+  .pilot-caption { inset:auto auto 4px 4px; padding:3px 6px; font-size:10px; border-radius:8px; }
+  .pilot-caption span { display:none; }
+}
+@media (max-width:760px) {
+  .fm-grid.focused.fm-with-pilot { grid-template-columns:minmax(0,1fr) 33%; grid-template-rows:repeat(2,minmax(70px,1fr)); }
+  .fm-grid.focused.fm-with-pilot .iv-tile:not(.fm-pilot-stage) .iv-avatar { width:48px; height:48px; font-size:18px; }
+}

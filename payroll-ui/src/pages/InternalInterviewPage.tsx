@@ -4,6 +4,7 @@ import { Alert, Button, Input, Modal, Select, Space, Tag } from 'antd'
 import TapIcon from '../components/TapIcon'
 import PayrollFlight from '../components/PayrollFlight'
 import { inviteStatus } from '../services/interviewActivity'
+import { selectedInterviewChoice } from '../services/interviewChoices'
 import { useLocation, useNavigate, useParams } from 'react-router-dom'
 import { ArrowLeftOutlined, ExpandOutlined, LockOutlined, MoreOutlined, VideoCameraOutlined } from '@ant-design/icons'
 import { WorkspaceIcon, WorkspaceTheme } from '../theme/WorkspaceTheme'
@@ -242,6 +243,8 @@ function InterviewSessionScreen({ candidate }: { candidate: boolean }) {
   }, [candidate, browserEvent, grant])
   const lastQuestion = [...events].reverse().find(event => event.kind === 'question')
   const answered = !!lastQuestion && events.some(event => event.kind === 'answer' && event.questionEventId === lastQuestion.id)
+  const questionFormat = view?.configuration.questionFormat ?? 'Open'
+  const choiceTurn = candidate && (lastQuestion?.questionType === 'MCQ' || questionFormat === 'MCQ')
   const confirmAction = () => act(async () => {
     if (!view || !confirmation) return
     if (confirmation === 'complete') {
@@ -325,7 +328,21 @@ function InterviewSessionScreen({ candidate }: { candidate: boolean }) {
         {!finished && view.status === 'Live' && !(candidate && meetAi) && <>
           {candidate && !view.transcriptionConsent && <Alert type="info" message="Answer directly in the video call. Written/voice-transcribed answers are disabled because transcription consent was not requested." />}
           {candidate && answered && <Tag color="green">Answer saved. Waiting for the next question.</Tag>}
-          <Input.TextArea disabled={candidate && (!view.transcriptionConsent || answered)} rows={3} maxLength={8000} value={text} onChange={e => setText(e.target.value)} placeholder={candidate ? 'Type your answer or use the configured voice interview.' : 'Ask an instant question or save a private panel note.'} /><Space wrap><Button aria-label={candidate ? 'Submit answer' : 'Ask question'} aria-busy={busy} disabled={busy || !text.trim() || (candidate && (!lastQuestion || answered || !view.transcriptionConsent)) || (!candidate && view.control !== 'Human')} loading={busy} onClick={() => void act(async () => { await client.event(candidate ? 'answer' : 'question', text, candidate ? lastQuestion?.id : undefined); setText('') })}>{candidate ? 'Submit answer' : 'Ask question'}</Button>{!candidate && <Button disabled={busy || !text.trim()} onClick={() => void act(async () => { await client.event('note', text); setText('') })}>Save panel note</Button>}</Space></>}
+          {choiceTurn ? !answered && <p className="iv-hint">Select your answer in FrevMeet when guided questions are active.</p> : <>
+            <Input.TextArea disabled={candidate && (!view.transcriptionConsent || answered)} rows={3} maxLength={8000} value={text}
+              onChange={e => setText(e.target.value)} placeholder={candidate ? 'Type your answer or use the configured voice interview.'
+                : questionFormat === 'MCQ' ? 'Write a private panel note.' : 'Ask an instant question or save a private panel note.'} />
+            <Space wrap>
+              {questionFormat !== 'MCQ' && <Button aria-label={candidate ? 'Submit answer' : 'Ask question'} aria-busy={busy}
+                disabled={busy || !text.trim() || (candidate && (!lastQuestion || answered || !view.transcriptionConsent)) || (!candidate && view.control !== 'Human')}
+                loading={busy} onClick={() => void act(async () => {
+                  await client.event(candidate ? 'answer' : 'question', text, candidate ? lastQuestion?.id : undefined)
+                  setText('')
+                })}>{candidate ? 'Submit answer' : 'Ask question'}</Button>}
+              {!candidate && <Button disabled={busy || !text.trim()} onClick={() => void act(async () => { await client.event('note', text); setText('') })}>Save panel note</Button>}
+            </Space>
+          </>}
+        </>}
       </InterviewActivity>
   </>
   const tools = view && <>
@@ -372,7 +389,8 @@ function InterviewSessionScreen({ candidate }: { candidate: boolean }) {
           {view.control === 'Human' && <Select aria-label="FrevoPilot interview section" placeholder="All remaining approved sections" allowClear style={{ minWidth: 250, maxWidth: '100%' }} value={sectionSkill} onChange={setSectionSkill} options={[...new Set((view.questions || []).map(q => q.skill))].filter(Boolean).map(skill => ({ value: skill, label: skill }))} />}
           <Button onClick={() => void act(() => client.command(view.control !== 'Human' ? 'human' : 'ai', view.revision, view.control === 'Human' ? sectionSkill : undefined))} disabled={busy}>{view.control === 'Requested' ? 'Cancel request' : view.control === 'AI' ? 'Resume human control' : 'Start questions'}</Button></>}
       </Space>
-      {!candidate && context && view.canManage && setupMode && <InternalInterviewSetup key={setupMode} context={context} bankOnly={setupMode === 'bank' || view.status !== 'Scheduled' || !!view.consentAtUtc} initial={{ ...view.configuration, questionIds: (view.questions || []).map(q => q.id) }} onSaved={() => {
+      {!candidate && context && view.canManage && setupMode && <InternalInterviewSetup key={setupMode} context={context} bankOnly={setupMode === 'bank' || view.status !== 'Scheduled' || !!view.consentAtUtc}
+        savedRound={view.questions?.filter(q => q.id < 0)} initial={{ ...view.configuration, questionIds: (view.questions || []).filter(q => q.id > 0).map(q => q.id) }} onSaved={() => {
         setSetupMode(null)
         if (setupMode === 'settings') { setLink(''); setInvited(false); void refresh() }
       }} />}
@@ -417,14 +435,17 @@ function InterviewSessionScreen({ candidate }: { candidate: boolean }) {
           <div className="iv-meta"><LockOutlined /> Room {id} · {view.configuration.recordingEnabled ? 'Recording enabled' : 'Recording off'}{view.configuration.roomTranscriptEnabled && ' · Room transcript on'}</div>
           {needNotice && <div className={'iv-consent' + (privacyReady ? ' accepted' : '')}>
             <div className="iv-notice-title"><WorkspaceIcon icon="shield"/><strong>Before you join</strong></div>
-            {view.configuration.mode !== 'Human' && <p>{view.speechEnabled
-              ? 'FrevoPilot, the AI interviewer, reads questions aloud. You can type or use your meeting mic to create an editable transcript. Only submit when it is accurate.'
-              : 'Voice assistance is off. Read the AI questions and type your answers.'} FrevoPilot may ask a follow-up based on your reply.</p>}
+            {view.configuration.mode !== 'Human' && <>
+              {questionFormat !== 'Open' && <p>For each multiple-choice question, select one option and submit it. Your choice is checked against the saved answer key for panel review.</p>}
+              {questionFormat !== 'MCQ' && <p>{view.speechEnabled
+                ? 'For open-ended questions, FrevoPilot reads aloud. With your mic on, speaking over the question pauses it and sends your voice clip to FrevSpeech for an editable draft. You can disable “Pause & listen when I speak” or mute and type. Review your answer before submitting.'
+                : 'Voice assistance is off. Type your answers to open-ended questions.'} FrevoPilot may ask a follow-up based on an open-ended answer.</p>}
+            </>}
             <p>Your preview is private. Enabled devices go live on entry. Focus, visibility, fullscreen, copy/paste, device and connection events may be logged for human review. Clipboard contents stay private. Events never decide your application.</p>
             {view.configuration.mode !== 'Human' && <p>When prompted for guided questions, you’ll need a camera and your entire screen. Keep this tab visible and this window in focus. The fourth tab switch, window focus loss or minimization ends the room after three warnings.</p>}
             <label className="fm-consent"><input type="checkbox" checked={browserNotice} onChange={e => { setBrowserNotice(e.target.checked); if (!e.target.checked) resetPreview() }}/><span>I’ve read the privacy and browser activity notice.</span></label>
             {view.configuration.recordingEnabled && <label className="fm-consent"><input type="checkbox" checked={recordConsent} onChange={e => { setRecordConsent(e.target.checked); if (!e.target.checked) resetPreview() }}/><span>I agree to recording this room’s audio, camera and shared screens for authorized HR and panel replay.</span></label>}
-            {view.configuration.transcriptionEnabled && <label className="fm-consent"><input type="checkbox" checked={transcriptConsent} onChange={e => { setTranscriptConsent(e.target.checked); if (!e.target.checked) resetPreview() }}/><span>{view.configuration.roomTranscriptEnabled ? 'I agree to have this room transcribed by FrevSpeech and saved for authorized panel review. ' : ''}I consent to saving my submitted answers for review.{view.configuration.mode !== 'Human' && ' FrevoPilot may use them for an AI-assisted draft.'}</span></label>}
+            {view.configuration.transcriptionEnabled && <label className="fm-consent"><input type="checkbox" checked={transcriptConsent} onChange={e => { setTranscriptConsent(e.target.checked); if (!e.target.checked) resetPreview() }}/><span>{view.configuration.roomTranscriptEnabled ? 'I agree to have this room transcribed by FrevSpeech and saved for authorized panel review. ' : ''}I consent to saving my submitted answers for review.{view.configuration.mode !== 'Human' && questionFormat !== 'MCQ' && ' FrevoPilot may send open-ended answers to the organization’s configured AI service for draft feedback.'}</span></label>}
             <small>Contact HR for an alternative if you do not consent.</small>
           </div>}
           {!candidate && waiting && <p className="iv-knock" role="status">{label} is waiting. {canStart ? 'You can admit them now.' : 'Waiting for the host or assigned panel.'}</p>}
@@ -480,7 +501,9 @@ function InterviewSessionScreen({ candidate }: { candidate: boolean }) {
           } }}
         interviewer={meetAi ? { view, candidate, client, events, busy, text, onText: setText,
           submit: () => {
-            if (candidate && lastQuestion && !answered && text.trim()) void act(() => client.event('answer', text.trim(), lastQuestion.id))
+            if (!candidate || !lastQuestion || answered) return
+            const answer = choiceTurn ? selectedInterviewChoice(lastQuestion.options, text) : text.trim()
+            if (answer) void act(() => client.event('answer', answer, lastQuestion.id))
           },
           retry: () => void act(() => client.retryAi()),
           takeControl: host ? () => void act(() => client.command('human', view.revision)) : undefined,

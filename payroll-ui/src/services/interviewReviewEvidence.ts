@@ -1,4 +1,5 @@
-import type { InternalInterviewEvent, InternalInterviewView } from '../types/internalInterviews'
+import type { InternalInterviewEvent, InternalInterviewView, InterviewQuestion } from '../types/internalInterviews'
+import { validInterviewChoices } from './interviewChoices.ts'
 
 export type InterviewSummaryEvidence = { questionEventId: number; answerEventId: number; answeredAtUtc: string; evidenceQuote: string }
 export type InterviewSummaryObservation = { kind: string; note: string; evidence: InterviewSummaryEvidence[] }
@@ -30,28 +31,63 @@ export function interviewAiErrors(events: InternalInterviewEvent[]) {
   return { active: errors.filter(e => !resolved(e)), recovered: errors.filter(resolved) }
 }
 
-type AnswerObservation = Omit<InterviewSummaryEvidence, 'answeredAtUtc'> & { kind: string; note: string }
+type AnswerObservation = Omit<InterviewSummaryEvidence, 'answeredAtUtc'> & {
+  kind: string; note: string; criterionQuote?: string; verificationQuestion?: string
+}
 const allowedObservations = new Set(['answerSummary', 'skillEvidence', 'needsHumanReview', 'inconsistency'])
-export type ReviewState = 'unanswered' | 'timedOut' | 'pending' | 'failed' | 'manual' | 'ready' | 'clarify' | 'live'
+const needsVerification = (kind: string) => kind === 'needsHumanReview' || kind === 'inconsistency'
+export type ReviewState = 'unanswered' | 'timedOut' | 'pending' | 'failed' | 'manual' | 'ready' | 'clarify' | 'live' | 'correct' | 'incorrect'
+type ChoiceResult = { selected?: number; correct?: number; feedback?: string }
 export type InterviewReportRow = {
   number: number
   question: InternalInterviewEvent
   parentNumber?: number
   skill?: string
   expected?: string
+  choice?: ChoiceResult
   answer?: InternalInterviewEvent
   observations: AnswerObservation[]
   state: ReviewState
 }
 
-function answerObservations(review: InternalInterviewEvent, answer: InternalInterviewEvent): AnswerObservation[] {
+// The approved key is part of the panel's room snapshot. A review event can
+// explain a match but must never determine or override it.
+function choiceResult(question: InternalInterviewEvent, reference?: InterviewQuestion,
+  answer?: InternalInterviewEvent, review?: InternalInterviewEvent): ChoiceResult | undefined {
+  if (question.questionEventId || (question.questionType !== 'MCQ' && reference?.questionType !== 'MCQ')) return
+  const options = question.options
+  const saved = reference?.options
+  const key = reference?.correctOptionIndex
+  if (!validInterviewChoices(options) || reference?.questionType !== 'MCQ' || !validInterviewChoices(saved)
+    || !options.every((option, i) => option === saved[i])
+    || key == null || !Number.isInteger(key) || key < 0 || key >= options.length) return {}
+  const result: ChoiceResult = { correct: key }
+  if (!answer || !options.includes(answer.text)) return result
+  result.selected = options.indexOf(answer.text)
+  if (review?.source !== 'answer-key' || review.questionEventId !== question.id) return result
+  try {
+    const data = JSON.parse(review.text)
+    const item = Array.isArray(data) && data.length === 1 ? data[0] : null
+    if (item?.questionEventId === question.id && item.answerEventId === answer.id && item.evidenceQuote === answer.text
+      && item.kind === (key === result.selected ? 'mcqCorrect' : 'mcqIncorrect')
+      && typeof item.note === 'string' && item.note.length <= 600) result.feedback = item.note.trim()
+  } catch { /* An incomplete review cannot change the saved choices. */ }
+  return result
+}
+
+function answerObservations(review: InternalInterviewEvent, answer: InternalInterviewEvent, criterion?: string): AnswerObservation[] {
   if (review.questionEventId !== answer.questionEventId) return []
   try {
     const data: unknown = JSON.parse(review.text)
     if (!Array.isArray(data)) return []
     return data.filter(item => item?.questionEventId === answer.questionEventId && item.answerEventId === answer.id
-      && allowedObservations.has(item.kind) && typeof item.note === 'string' && item.note.trim()
-      && typeof item.evidenceQuote === 'string' && item.evidenceQuote.trim() && answer.text.includes(item.evidenceQuote))
+      && allowedObservations.has(item.kind) && typeof item.note === 'string' && item.note.trim() && item.note.length <= 600
+      && typeof item.evidenceQuote === 'string' && item.evidenceQuote.length <= 600
+      && /[\p{L}\p{Nd}]/u.test(item.evidenceQuote) && answer.text.includes(item.evidenceQuote)
+      && (item.criterionQuote === undefined || (typeof item.criterionQuote === 'string' && /[\p{L}\p{Nd}]/u.test(item.criterionQuote)
+        && item.criterionQuote.length <= 240 && criterion?.includes(item.criterionQuote)))
+      && (item.verificationQuestion === undefined || (needsVerification(item.kind) && typeof item.verificationQuestion === 'string'
+        && /^[^?\n\r<>{}]{5,239}\?$/.test(item.verificationQuestion) && !item.verificationQuestion.includes('://'))))
   } catch { return [] }
 }
 
@@ -74,21 +110,31 @@ export function buildInterviewReport(view: InternalInterviewView, events: Intern
     const answer = answers.get(question.id)
     const key = 'review:' + answer?.id
     const review = reviews.get(key)
-    const observations = review && answer ? answerObservations(review, answer) : []
-    const needsPanel = observations.some(item => item.kind === 'needsHumanReview' || item.kind === 'inconsistency')
+    const choice = choiceResult(question, reference, answer, review)
+    const observations = !choice && review && review.source !== 'answer-key' && answer
+      ? answerObservations(review, answer, reference?.evaluationCriteria) : []
+    const needsPanel = observations.some(item => needsVerification(item.kind))
     const state = !answer ? timedOut.has(question.id) ? 'timedOut' : 'unanswered'
+      : choice ? choice.selected == null ? 'manual' : choice.selected === choice.correct ? 'correct' : 'incorrect'
       : view.status !== 'Completed' ? 'live'
       : !review ? failed.has(key) ? 'failed' : 'pending'
       : !observations.length ? 'manual' : needsPanel ? 'clarify' : 'ready'
     return { number: i + 1, question, parentNumber: parent?.number, skill: reference?.skill,
-      expected: reference?.evaluationCriteria?.trim(), answer, observations, state }
+      expected: reference?.evaluationCriteria?.trim(), answer, observations, state, choice }
   })
+  const choices = rows.filter(row => row.choice)
+  const mcq = {
+    total: choices.length, correct: choices.filter(row => row.state === 'correct').length,
+    incorrect: choices.filter(row => row.state === 'incorrect').length,
+    unanswered: choices.filter(row => !row.answer).length, ungraded: choices.filter(row => row.state === 'manual').length,
+  }
   const summary = readInterviewSummary(room)
   const highlights = summary?.observations.filter(item => item.evidence.length && item.evidence.every(ref => {
     const answer = answers.get(ref.questionEventId)
-    return asked.has(ref.questionEventId) && answer?.id === ref.answerEventId && ref.evidenceQuote.trim() && answer.text.includes(ref.evidenceQuote)
+    return asked.has(ref.questionEventId) && !choices.some(row => row.question.id === ref.questionEventId)
+      && answer?.id === ref.answerEventId && ref.evidenceQuote.trim() && answer.text.includes(ref.evidenceQuote)
   })) ?? []
-  return { rows, errors, highlights, summaryReceived: room.some(e => e.kind === 'ai-summary'),
+  return { rows, errors, highlights, mcq, summaryReceived: room.some(e => e.kind === 'ai-summary'),
     summaryFailed: failed.has('review:summary'), answered: rows.filter(row => row.answer).length,
     reviewed: rows.filter(row => row.observations.length).length }
 }

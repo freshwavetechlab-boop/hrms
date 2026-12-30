@@ -1,4 +1,3 @@
-using System.Text;
 using System.Text.Json;
 using Payroll.API.Models;
 using static Payroll.API.Services.InternalInterviewPolicy;
@@ -18,18 +17,30 @@ public sealed partial class InternalInterviewAiService
         IReadOnlyList<InternalInterviewEvent> answers, CancellationToken ct)
     {
         ValidateSummaryInput(questions, answers);
-        if (answers.Count == 0) return Summary(questions, answers, []);
+        // Closed choices have an approved key and are graded separately. Never treat picking
+        // an option as a personal claim, or send the key to a language model.
+        var open = questions.Where(q => q.QuestionType != "MCQ").ToArray();
+        var replies = answers.Where(a => open.Any(q => q.Id == a.QuestionEventId)).ToArray();
+        if (replies.Length == 0) return Summary(questions, answers, []);
         var prompt = JsonSerializer.Serialize(new {
-            task = "Review this complete question/answer set together. Return up to TWO short grounded observations within 256 output tokens. Prefer a combined interviewSummary and, only if directly supported, a crossAnswerInconsistency needing human clarification; otherwise skillEvidence or needsHumanReview. Quote exact answer substrings. Cross-answer inconsistency requires quotes from TWO DISTINCT answers. Do not call anyone dishonest. An empty list means no supported observation, not approval. No hiring decision or score.",
-            questions = questions.Select(q => new { id = q.Id, text = q.Text }),
-            answers = answers.Select((a, index) => new { index, questionId = a.QuestionEventId, text = a.Text }),
+            task = """
+                Read all questions and submitted answers together, including follow-ups. Give up to TWO brief
+                observations within 256 tokens. Prefer an interviewSummary explaining a concrete action and its
+                stated outcome. Separate proposed actions from actual results. Use needsHumanReview for an
+                unresolved claim and suggest how to verify it. Use crossAnswerInconsistency only for conflicting
+                claims in the SAME context, citing TWO DISTINCT answers. Different projects, dates or hypothetical
+                scenarios may explain differences. Preserve negations in exact answer quotes. No honesty inference,
+                score or hiring decision. Return {"observations":[]} if nothing is supported.
+                """,
+            questions = open.Select(q => new { id = q.Id, text = q.Text }),
+            answers = replies.Select((a, index) => new { index, questionId = a.QuestionEventId, text = a.Text }),
             output = new { observations = new[] { new { kind = "interviewSummary", note = "short supported observation", evidence = new[] { new { answer = 0, quote = "exact short excerpt" } } } } }
-        });
+        }, InterviewPromptJson);
         // Same budget as the saved local provider, including its system preamble, on both adapters.
-        Require(Encoding.UTF8.GetByteCount(prompt + Instruction + LocalLlmProtocol.SystemInstruction + "\n") <= LocalLlmProtocol.ContentBytes,
-            "Combined interview review exceeds the local model input limit. No partial transcript was analyzed. Use the complete saved timeline and per-answer drafts for human review; a larger validated model context is needed for this combined review.", 422);
+        Require(FitsInterviewPrompt(prompt),
+            "Combined interview review exceeds the model input limit. No partial transcript was analyzed. Use the complete saved timeline and per-answer drafts for human review.", 422);
         var response = await model.GenerateAsync(prompt, Instruction, ct);
-        return ValidateSummary(response, questions, answers);
+        return Summary(questions, answers, ValidateSummary(response, open, replies).Observations);
     }
 
     internal static InterviewDraftSummary ValidateSummary(JsonElement response, IReadOnlyList<InternalInterviewEvent> questions,
@@ -49,6 +60,7 @@ public sealed partial class InternalInterviewAiService
             Require(category is "interviewSummary" or "skillEvidence" or "needsHumanReview" or "crossAnswerInconsistency",
                 "Combined AI review used an unsupported observation category.", 502);
             Require(!string.IsNullOrWhiteSpace(text) && text.Length <= 240, "Combined AI observation is empty or too long.", 502);
+            CheckDraftText(text);
             var evidence = new List<InterviewSummaryEvidence>();
             foreach (var reference in item.GetProperty("evidence").EnumerateArray())
             {
@@ -57,7 +69,7 @@ public sealed partial class InternalInterviewAiService
                     && reference.TryGetProperty("quote", out var quote) && quote.ValueKind == JsonValueKind.String,
                     "Combined AI review referenced unavailable answer evidence.", 502);
                 var answer = answers[reference.GetProperty("answer").GetInt32()]; var excerpt = reference.GetProperty("quote").GetString()!;
-                Require(!string.IsNullOrWhiteSpace(excerpt) && excerpt.Length <= 160 && answer.Text.Contains(excerpt, StringComparison.Ordinal),
+                Require(excerpt.Length <= 160 && excerpt.Any(char.IsLetterOrDigit) && answer.Text.Contains(excerpt, StringComparison.Ordinal),
                     "Combined AI evidence was not found in the referenced answer. Human review is required.", 502);
                 evidence.Add(new(answer.QuestionEventId!.Value, answer.Id, answer.CreatedAtUtc, excerpt));
             }
@@ -73,7 +85,7 @@ public sealed partial class InternalInterviewAiService
         Require(questions.All(q => q.Kind == "question") && questions.Select(q => q.Id).Distinct().Count() == questions.Count
             && questions.Select(q => q.InterviewId).Distinct().Count() <= 1
             && answers.Select(a => a.Id).Distinct().Count() == answers.Count
-            && answers.All(a => a.Kind == "answer" && questions.Any(q => q.Id == a.QuestionEventId && q.InterviewId == a.InterviewId)),
+            && answers.All(a => IsSubmittedAnswer(a) && questions.Any(q => q.Id == a.QuestionEventId && q.InterviewId == a.InterviewId)),
             "Combined review evidence must be submitted answers and questions from one interview.");
     }
 

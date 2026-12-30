@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { lazy, Suspense, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { Alert, Button, Drawer, Space, Spin, Tabs, Tag } from 'antd'
 import { EnvironmentOutlined, HomeOutlined, MailFilled, MailOutlined, MessageOutlined, PhoneOutlined, WhatsAppOutlined } from '@ant-design/icons'
 import type { Employee } from '../types/payroll'
@@ -20,6 +20,7 @@ const statusLabel = {
 }
 const mailboxPhotoSize = 84
 
+const EmployeeWhatsApp = lazy(() => import('./whatsapp/EmployeeWhatsApp'))
 type MailContact = { displayName: string; email: string; mobile: string; address: string; workLocation: string }
 type ReportingManagerContact = MailContact & {
   managerKey: string; userId?: number | null; employeeId?: number | null; hasPhoto: boolean; canUploadPhoto: boolean
@@ -135,7 +136,7 @@ export default function EmployeeMailConversation({ employee, workLocation, repor
   return <Drawer open title={<MailContactHeader contact={contact} context={reportingManager ? 'Reporting manager mailbox' : `${employee.employeeCode} · Employee mailbox`}
     reportingManager={reportingManager} photo={photo} />} className={`mail-workspace-drawer employee-mail-workspace-drawer${windows ? ' employee-mail-windows' : ''}`} width="min(1480px, 98vw)"
     onClose={() => { if (!busy) onClose() }} closable={!busy} maskClosable={!busy} keyboard={!busy}
-    footer={<div className="employee-mail-footer">{statusError && <Alert type="error" showIcon message={statusError}
+    footer={channel === 'whatsapp' ? null : <div className="employee-mail-footer">{statusError && <Alert type="error" showIcon message={statusError}
       action={<Button size="small" onClick={() => retryStatus(value => value + 1)}>Retry status</Button>} />}
       <div className="employee-mail-footer-actions"><Space wrap>
         {status && <Tag color={status === 'Sent' ? 'green' : status === 'Queued' ? 'processing' : status === 'Failed' ? 'red' : undefined}
@@ -162,7 +163,10 @@ export default function EmployeeMailConversation({ employee, workLocation, repor
           <SupportCallButton employeeId={id} clientId={clientId} employee={name} onMinimize={onClose} />
         </div>,
       }] : []),
-      { key: 'whatsapp', disabled: true, label: <span className="employee-mail-channel-label"><WorkspaceIcon icon="chatPhone"><WhatsAppOutlined aria-hidden /></WorkspaceIcon> WhatsApp</span> },
+      { key: 'whatsapp', disabled: busy || reportingManager, label: <span className="employee-mail-channel-label"><WorkspaceIcon icon="chatPhone"><WhatsAppOutlined aria-hidden /></WorkspaceIcon> WhatsApp</span>,
+        children: !reportingManager && <Suspense fallback={<Spin />}>
+          <EmployeeWhatsApp clientId={clientId} employeeId={id} name={name} active={channel === 'whatsapp'} windows={windows} />
+        </Suspense> },
       { key: 'sms', disabled: true, label: <span className="employee-mail-channel-label"><WorkspaceIcon icon="smsChat"><MessageOutlined aria-hidden /></WorkspaceIcon> SMS</span> },
     ]} />
   </Drawer>

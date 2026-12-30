@@ -24,7 +24,7 @@
 .ir-grid:disabled { opacity: .7; }
 .ir-wide { grid-column: 1 / -1; }
 .ir-grid>label, .ir-choice label, .ir-tools label { display: grid; align-content: start; gap: 7px; color: #254666; font-weight: 620; min-width: 0; }
-.ir-setup :is(select, input:not([type=checkbox]), textarea), .ir-tools input {
+.ir-setup :is(select, input:not([type=checkbox], [type=radio]), textarea), .ir-tools input {
   box-sizing: border-box; font: inherit; font-weight: 450; color: #123556; padding: 11px 13px;
   border: 1px solid #bdd6ef; border-radius: 11px; min-width: 0; width: 100%; background: #fff;
   box-shadow: inset 0 2px 4px #2d5f8710, 0 2px 3px #1f528707;

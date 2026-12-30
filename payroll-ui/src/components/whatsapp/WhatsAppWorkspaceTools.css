@@ -1,0 +1,33 @@
+.wa-message-actions {
+	position: absolute;
+	top: 4px;
+	right: 4px;
+	opacity: 0;
+}
+.wa-conversations-message:hover .wa-message-actions,
+.wa-conversations-message:focus-within .wa-message-actions {
+	opacity: 1;
+}
+.wa-conversations-message:has(.wa-message-actions)
+	.wa-conversations-message-sender {
+	padding-right: 20px;
+}
+.wa-tools-message-excerpt {
+	max-height: 160px;
+	overflow: auto;
+	white-space: pre-wrap;
+	overflow-wrap: anywhere;
+	padding: 10px;
+	background: #f3f6f4;
+	border-radius: 6px;
+}
+.wa-tools-emoji {
+	font-size: 22px;
+	padding: 6px 9px;
+	height: 44px;
+}
+@media (max-width: 620px) {
+	.wa-message-actions {
+		opacity: 0.65;
+	}
+}

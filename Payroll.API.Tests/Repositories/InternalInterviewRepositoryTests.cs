@@ -67,6 +67,16 @@ public sealed class InternalInterviewRepositoryTests
             var stranger = new AuthUser { Id = 5, ClientId = 20, IsActive = true, Permissions = ["recruitment.interview.panel"] };
             var question = await repository.SaveQuestionAsync(new() { ClientId = 20, PositionId = 10, Skill = "Testing", Question = "Explain an integration test.", EvaluationCriteria = "Describe boundaries and evidence." }, scheduler);
             Assert.True(question.Id > 0);
+            var mcq = await repository.SaveQuestionAsync(new() { ClientId = 20, PositionId = 10, Skill = "Testing", Question = "Which test checks collaboration between components?",
+                QuestionType = "MCQ", Options = ["Unit", "Integration", "Load", "Accessibility"], CorrectOptionIndex = 1, EvaluationCriteria = "Integration covers the boundary." }, scheduler);
+            var restored = (await repository.QuestionsAsync(10, scheduler)).Single(q => q.Id == mcq.Id);
+            Assert.Equal(mcq.ChoicesJson, restored.ChoicesJson);
+            var frozen = await repository.ConfigureAsync(7, new() { Mode = "AI", QuestionFormat = "MCQ", TranscriptionEnabled = true, QuestionIds = [mcq.Id] }, scheduler);
+            restored.Options = ["Integration", "Unit", "Load", "Accessibility"];
+            restored.CorrectOptionIndex = 0;
+            await repository.SaveQuestionAsync(restored, scheduler);
+            Assert.Equal(0, (await repository.QuestionsAsync(10, scheduler)).Single(q => q.Id == mcq.Id).CorrectOptionIndex);
+            Assert.Equal(1, frozen.Questions.Single().CorrectOptionIndex);
             await Assert.ThrowsAsync<InternalInterviewException>(() => repository.QuestionsAsync(11, scheduler));
             await Assert.ThrowsAsync<InternalInterviewException>(() => repository.QuestionsAsync(10, panel));
             await Assert.ThrowsAsync<InternalInterviewException>(() => repository.StudioPlanAsync(11, scheduler));
@@ -201,12 +211,17 @@ public sealed class InternalInterviewRepositoryTests
             var aiCandidate = await repository.AccessAsync(9, null, aiLink);
             var first = (await repository.EventsAsync(aiCandidate)).Last(e => e.Kind == "question");
             Assert.Equal(question.Question, first.Text);
+            Assert.Equal(first.Id, (await repository.PendingAiQuestionAsync(aiCandidate, first.Id)).Id);
+            await Assert.ThrowsAsync<InternalInterviewException>(() => repository.PendingAiQuestionAsync(aiCandidate, first.Id + 1));
+            await Assert.ThrowsAsync<InternalInterviewException>(() => repository.PendingAiQuestionAsync(awaitAccess(), first.Id));
             await Assert.ThrowsAsync<InternalInterviewException>(() => repository.AddEventAsync(awaitAccess(), new(Guid.NewGuid().ToString(), "question", "Uncontrolled question")));
             InterviewAccess awaitAccess() => new(aiCandidate.Context, aiSession, panel);
             await repository.AddEventAsync(aiCandidate, new(Guid.NewGuid().ToString(), "answer", "I verify component boundaries.", first.Id));
+            await Assert.ThrowsAsync<InternalInterviewException>(() => repository.PendingAiQuestionAsync(aiCandidate, first.Id));
             await repository.ProcessAiAsync(9, ai, CancellationToken.None); // approved follow-up selected
             var followup = (await repository.EventsAsync(aiCandidate)).Last(e => e.Kind == "question");
             Assert.Equal("Which components did you verify?", followup.Text); Assert.Equal(first.Id, followup.QuestionEventId);
+            Assert.Equal(followup.Id, (await repository.PendingAiQuestionAsync(aiCandidate, followup.Id)).Id);
             await repository.AddEventAsync(aiCandidate, new(Guid.NewGuid().ToString(), "answer", "I verify component boundaries.", followup.Id));
             await repository.ProcessAiAsync(9, ai, CancellationToken.None);
             Assert.Single(await repository.EventsAsync(aiCandidate), e => e.Kind == "questions-finished");
@@ -350,12 +365,12 @@ public sealed class InternalInterviewRepositoryTests
             await repository.AddEventAsync(await repository.AccessAsync(14, null, queuedLink), new(Guid.NewGuid().ToString(), "answer", "I verify component boundaries.", queuedQuestion.Id));
             Assert.Contains(14L, await repository.PendingAiAsync());
             await repository.ProcessAiAsync(14, unavailable, default);
-            Assert.DoesNotContain(14L, await repository.PendingAiAsync()); // durable failure, not a busy loop
-            await repository.RetryAiAsync(14, panel);
-            Assert.Contains(14L, await repository.PendingAiAsync());
-            await repository.ProcessAiAsync(14, ai, default);
+            // Even without inference, a relevant approved probe can continue the conversation.
+            Assert.DoesNotContain(await repository.EventsAsync(await repository.AccessAsync(14, panel)), e => e.Kind == "ai-error");
             Assert.DoesNotContain(14L, await repository.PendingAiAsync()); // follow-up is waiting for an answer
             var waitingQuestion = (await repository.EventsAsync(await repository.AccessAsync(14, panel))).Last(e => e.Kind == "question");
+            Assert.Equal("bank-followup-fallback", waitingQuestion.Source);
+            Assert.Equal(queuedQuestion.Id, waitingQuestion.QuestionEventId);
             var afterNormalAnswer = new InternalInterviewRepository(config, new FixedInterviewClock(new DateTimeOffset(DateTime.SpecifyKind(waitingQuestion.CreatedAtUtc.AddSeconds(150), DateTimeKind.Utc))));
             Assert.Contains(14L, await afterNormalAnswer.PendingAiAsync());
             await db.ExecuteAsync("""
@@ -365,6 +380,13 @@ public sealed class InternalInterviewRepositoryTests
             Assert.DoesNotContain(14L, await afterNormalAnswer.PendingAiAsync()); // same bounded voice deadline as answer admission
             var afterVoiceAnswer = new InternalInterviewRepository(config, new FixedInterviewClock(new DateTimeOffset(DateTime.SpecifyKind(waitingQuestion.CreatedAtUtc.AddSeconds(240), DateTimeKind.Utc))));
             Assert.Contains(14L, await afterVoiceAnswer.PendingAiAsync());
+            var overdue = await repository.AccessAsync(14, null, queuedLink);
+            await Assert.ThrowsAsync<InternalInterviewException>(() => afterVoiceAnswer.PendingAiQuestionAsync(overdue, waitingQuestion.Id));
+            await afterVoiceAnswer.ProcessAiAsync(14, unavailable, default);
+            await afterVoiceAnswer.ProcessAiAsync(14, unavailable, default);
+            var endedTurns = await repository.EventsAsync(await repository.AccessAsync(14, panel));
+            Assert.Single(endedTurns, e => e.Kind == "answer-timeout" && e.QuestionEventId == waitingQuestion.Id);
+            Assert.Single(endedTurns, e => e.Kind == "questions-finished");
             await repository.CommandAsync(14, new("complete", queued.Revision), scheduler);
 
             // Human -> AI must not repeat wording already asked under another bank ID/source.

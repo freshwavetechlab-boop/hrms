@@ -1,3 +1,4 @@
+import WhatsAppConnection from './whatsapp/WhatsAppConnection'
 import { clientChoice, clientSelectProps } from './ClientOption'
 import { useEffect, useMemo, useState } from 'react'
 import type { ReactNode } from 'react'
@@ -281,8 +282,13 @@ export default function NotificationSettings() {
   const saveRule = async () => { const response = await saveNotificationRule(rule); if (response.ok) { setRule(rule0); setRuleOpen(false); void load() } }
   const testRule = async () => { if (!rule.id || !testEmail) return; const response = await sendNotificationTest(rule.id, testEmail); if (response.ok) void load() }
 
+  const [pairAfterSave, setPairAfterSave] = useState(false)
+  const openWA = provider.channel === 'WhatsApp' && provider.providerCode.toLowerCase() === 'openwa'
   const openProvider = (channel: ProviderChannel, row?: CommunicationProviderAccount) => {
-    setProvider(row ? { ...row, apiKey: '', accessToken: '', webhookSecret: '' } : provider0(channel))
+    setPairAfterSave(false)
+    setProvider(row ? { ...row, baseUrl: row.providerCode.toLowerCase() === 'openwa' ? '' : row.baseUrl, apiKey: '', accessToken: '', webhookSecret: '' } : channel === 'WhatsApp'
+      ? { ...provider0(channel), providerCode: 'OpenWA', accountName: 'Business WhatsApp' }
+      : provider0(channel))
     setProviderOpen(true)
   }
 
@@ -291,7 +297,10 @@ export default function NotificationSettings() {
     try {
       const response = await saveCommunicationProvider(provider)
       if (response.ok) {
-        setProviderOpen(false)
+        if (openWA) {
+          setPairAfterSave(!provider.id && provider.isEnabled)
+          setProvider({ ...response.data, apiKey: '', accessToken: '', webhookSecret: '' })
+        } else setProviderOpen(false)
         await load()
       }
     } finally {
@@ -474,7 +483,7 @@ export default function NotificationSettings() {
     <Row gutter={[14, 14]} className="communication-health-grid">
       <Col xs={24} md={canOpenSupport ? 12 : 24} lg={canOpenSupport ? 6 : 8}><ChannelHealthCard channel="Email" title="Business email" status={emailStatus} description="Your existing SMTP delivery engine for workflow and employee email." meta={smtp.isEnabled ? `${smtp.fromEmail || 'Sender pending'} · Port ${smtp.port}` : 'SMTP delivery is disabled'} onConfigure={configureEmail} /></Col>
       <Col xs={24} md={canOpenSupport ? 12 : 24} lg={canOpenSupport ? 6 : 8}><ChannelHealthCard channel="Sms" title="SMS messaging" status={providerStatus(smsProvider)} description="Direct mobile updates through a configured provider adapter." meta={smsProvider ? `Last tested ${statusTime(smsProvider.lastTestedAtUtc)}` : 'Provider account required'} onConfigure={() => openProvider('Sms', smsProvider)} onTest={smsProvider ? () => void testProvider(smsProvider) : undefined} testDisabled={!smsProvider?.id || testingProviderId === smsProvider.id} /></Col>
-      <Col xs={24} md={canOpenSupport ? 12 : 24} lg={canOpenSupport ? 6 : 8}><ChannelHealthCard channel="WhatsApp" title="WhatsApp Business" status={providerStatus(whatsAppProvider)} description="Template-led employee messages with inbound delivery events." meta={whatsAppProvider ? `Last tested ${statusTime(whatsAppProvider.lastTestedAtUtc)}` : 'Provider account required'} onConfigure={() => openProvider('WhatsApp', whatsAppProvider)} onTest={whatsAppProvider ? () => void testProvider(whatsAppProvider) : undefined} testDisabled={!whatsAppProvider?.id || testingProviderId === whatsAppProvider.id} /></Col>
+      <Col xs={24} md={canOpenSupport ? 12 : 24} lg={canOpenSupport ? 6 : 8}><ChannelHealthCard channel="WhatsApp" title="WhatsApp Business" status={providerStatus(whatsAppProvider)} description="Link a business number to chat with employees and share files." meta={whatsAppProvider ? `Last tested ${statusTime(whatsAppProvider.lastTestedAtUtc)}` : 'Provider account required'} onConfigure={() => openProvider('WhatsApp', whatsAppProvider)} onTest={whatsAppProvider ? () => void testProvider(whatsAppProvider) : undefined} testDisabled={!whatsAppProvider?.id || testingProviderId === whatsAppProvider.id} /></Col>
       {canOpenSupport && <Col xs={24} md={12} lg={6}><Card className="communication-health-card channel-frevo-support" data-testid="communication-channel-frevoone-support">
         <div className="communication-health-card-head"><span className="communication-channel-icon"><CustomerServiceOutlined /></span><Tag color="blue">In-app</Tag></div>
         <h3>FrevDesk Support</h3>
@@ -495,11 +504,20 @@ export default function NotificationSettings() {
       width={860}
       onClose={() => setProviderOpen(false)}
       destroyOnClose
-      footer={<Space><Button onClick={() => setProviderOpen(false)}>Cancel</Button>{provider.id > 0 && <Button data-testid="communication-provider-drawer-test" loading={testingProviderId === provider.id} onClick={() => void testProvider(provider)}>Test connection</Button>}<Button data-testid="communication-provider-save" type="primary" loading={providerSaving} disabled={!provider.accountName.trim() || !provider.providerCode.trim() || !provider.baseUrl.trim()} onClick={() => void saveProvider()}>Save securely</Button></Space>}
+      footer={<Space><Button onClick={() => setProviderOpen(false)}>Cancel</Button>{provider.id > 0 && <Button data-testid="communication-provider-drawer-test" loading={testingProviderId === provider.id} onClick={() => void testProvider(provider)}>Test connection</Button>}<Button data-testid="communication-provider-save" type="primary" loading={providerSaving} disabled={!provider.accountName.trim() || !provider.providerCode.trim() || (openWA ? !/^\+?[1-9]\d{7,14}$/.test(provider.phoneNumberId) : !provider.baseUrl.trim())} onClick={() => void saveProvider()}>{openWA && !provider.id && provider.isEnabled ? 'Save & link WhatsApp' : 'Save securely'}</Button></Space>}
     >
       <Form component={false} layout="vertical" requiredMark={false} className="settings-quick-form communication-provider-form">
-        <Alert className="communication-provider-alert" type="info" showIcon message="Provider adapter required" description="Enter the provider code and API base URL supported by your deployment. A saved account is only marked healthy after a successful backend connection test." />
-        <Form.Item label="Configuration scope"><Select value={provider.clientId ?? 0} onChange={value => setProvider({ ...provider, clientId: value ? Number(value) : null })} {...clientSelectProps([{ value: 0, label: 'All clients (global)' }, ...clients.filter(item => item.isActive).map(clientChoice)])} /></Form.Item>
+        {!openWA && <Alert className="communication-provider-alert" type="info" showIcon message="Provider adapter required" description="Enter the provider code and API base URL supported by your deployment. A saved account is only marked healthy after a successful backend connection test." />}
+        <Form.Item label="Configuration scope"><Select disabled={openWA && !!provider.id} value={provider.clientId ?? 0} onChange={value => setProvider({ ...provider, clientId: value ? Number(value) : null })} {...clientSelectProps([{ value: 0, label: 'All clients (global)' }, ...clients.filter(item => item.isActive).map(clientChoice)])} /></Form.Item>
+        {openWA ? <>
+          <Form.Item label="Business number with country code" required>
+            <Input placeholder="+91…" value={provider.phoneNumberId} onChange={event => setProvider({...provider,phoneNumberId:event.target.value.replace(/[ ()-]/g,'')})}/>
+          </Form.Item>
+          <Form.Item label="Account name"><Input value={provider.accountName} onChange={event => setProvider({...provider,accountName:event.target.value})}/></Form.Item>
+          <Form.Item label="Employee country code"><Input value={provider.defaultCountryCode} onChange={event => setProvider({...provider,defaultCountryCode:event.target.value})}/></Form.Item>
+          {providerOpen && <WhatsAppConnection key={provider.id} id={provider.id} autoPair={pairAfterSave}
+            changed={providers.find(p => p.id === provider.id)?.phoneNumberId !== provider.phoneNumberId} />}
+        </> : <>
         <Form.Item label="Channel"><Select disabled={provider.id > 0} value={provider.channel} onChange={value => setProvider({ ...provider, channel: value })} options={[{ value: 'Sms', label: 'SMS' }, { value: 'WhatsApp', label: 'WhatsApp' }]} /></Form.Item>
         <Form.Item label="Account name"><Input value={provider.accountName} onChange={event => setProvider({ ...provider, accountName: event.target.value })} placeholder="India employee messaging" /></Form.Item>
         <Form.Item label="Provider code" tooltip="Must match an adapter registered by the backend deployment."><Input value={provider.providerCode} onChange={event => setProvider({ ...provider, providerCode: event.target.value })} placeholder="Provider adapter code" /></Form.Item>
@@ -526,6 +544,7 @@ export default function NotificationSettings() {
           <div className="communication-webhook-meta"><Tag color={provider.hasWebhookSecret ? 'green' : 'gold'}>{provider.hasWebhookSecret ? 'Webhook secret saved' : 'Webhook secret required'}</Tag><span>Last test: {statusTime(provider.lastTestedAtUtc)}</span></div>
         </div>
 
+        </>}
         <Form.Item label="Channel enabled"><Switch checked={provider.isEnabled} onChange={value => setProvider({ ...provider, isEnabled: value })} /></Form.Item>
         <Form.Item label="Pause outbound delivery"><Switch checked={provider.deliveryPaused} onChange={value => setProvider({ ...provider, deliveryPaused: value })} /></Form.Item>
       </Form>

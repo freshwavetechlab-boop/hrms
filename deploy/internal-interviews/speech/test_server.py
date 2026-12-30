@@ -3,8 +3,11 @@ import importlib.util
 import io
 import json
 from pathlib import Path
+import struct
 import threading
+from types import SimpleNamespace
 import unittest
+from unittest.mock import patch
 import urllib.error
 import urllib.request
 import wave
@@ -12,6 +15,24 @@ import wave
 spec = importlib.util.spec_from_file_location("interview_speech", Path(__file__).with_name("server.py"))
 speech = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(speech)
+
+
+class FakeVoice:
+    def __init__(self, timing=None):
+        self.timing = timing
+        self.requests = []
+
+    def synthesize_wav(self, text, output, include_alignments=False):
+        self.requests.append(include_alignments)
+        output.setnchannels(1)
+        output.setsampwidth(2)
+        output.setframerate(16000)
+        output.writeframes(b"\0\0" * 160)
+        return self.timing if include_alignments else None
+
+
+def alignment(symbol, count):
+    return SimpleNamespace(phoneme=symbol, num_samples=count)
 
 
 class SpeechContractTests(unittest.TestCase):
@@ -77,17 +98,59 @@ class SpeechContractTests(unittest.TestCase):
             speech.transcribe = original
 
     def test_tts_produces_wave_with_a_mock_local_voice(self):
-        class FakeVoice:
-            def synthesize_wav(self, text, output):
-                output.setnchannels(1)
-                output.setsampwidth(2)
-                output.setframerate(16000)
-                output.writeframes(b"\0\0" * 160)
         speech.VOICES["en"] = FakeVoice()
         status, body = self.request("/synthesize", b'{"text":"Question"}')
         self.assertEqual(200, status)
         with wave.open(io.BytesIO(body)) as audio:
             self.assertEqual(16000, audio.getframerate())
+
+    @patch.object(speech, "ALIGNMENTS", True)
+    def test_timing_uses_cumulative_samples_and_keeps_audio_intact(self):
+        voice = FakeVoice([alignment("f", 23), alignment("e", 0),
+                           alignment("ɜ", 33), alignment(" ", 104)])
+        speech.VOICES["en"] = voice
+        status, plain = self.request("/synthesize", b'{"text":"First"}')
+        self.assertEqual(status, 200)
+        status, timed = self.request("/synthesize", b'{"text":"First","lipSync":"v1"}')
+        self.assertEqual(status, 200)
+        self.assertEqual([False, True], voice.requests)
+        self.assertEqual(plain[:4], timed[:4])
+        self.assertEqual(plain[8:], timed[8:len(plain)])
+        self.assertEqual(len(timed) - 8, struct.unpack_from("<I", timed, 4)[0])
+        kind, size = struct.unpack_from("<4sI", timed, len(plain))
+        self.assertEqual(b"fvm1", kind)
+        payload = timed[len(plain) + 8:]
+        self.assertEqual('[[1,"f"],[4,"ɜ"],[10," "]]'.encode(), payload[:size])
+        self.assertEqual(b"\0" * (size % 2), payload[size:])
+        self.assertEqual(0, len(timed) % 2)
+        with wave.open(io.BytesIO(timed)) as audio:
+            self.assertEqual(160, audio.getnframes())
+            self.assertEqual(b"\0\0" * 160, audio.readframes(161))
+
+    def test_legacy_disabled_and_unauthorized_requests_do_not_request_alignment(self):
+        voice = FakeVoice([alignment("ʃ", 160)])
+        speech.VOICES["en"] = voice
+        request = b'{"text":"Question","lipSync":"v1"}'
+        self.assertEqual(401, self.request("/synthesize", request, key="incorrect")[0])
+        plain = self.request("/synthesize", b'{"text":"Question"}')
+        self.assertEqual(plain, self.request("/synthesize", b'{"text":"Question","lipSync":"v2"}'))
+        with patch.object(speech, "ALIGNMENTS", False):
+            self.assertEqual(plain, self.request("/synthesize", request))
+        self.assertEqual([False, False, False], voice.requests)
+
+    @patch.object(speech, "ALIGNMENTS", True)
+    def test_partial_invalid_or_oversized_timing_falls_back_to_plain_wave(self):
+        voice = FakeVoice()
+        speech.VOICES["en"] = voice
+        plain = speech.synthesize("Question", "en")
+        for timing in (None, [], [alignment("a", 80)], [alignment("m", 161)],
+                       [alignment("e", -1)], [alignment("", 160)], [object()]):
+            voice.timing = timing
+            self.assertEqual(plain, speech.synthesize("Question", "en", True))
+        self.assertEqual(plain, speech.append_timing(plain, [[1, "f"]] * 8193))
+        self.assertEqual(plain, speech.append_timing(plain, [[10, "x" * (256 * 1024)]]))
+        with patch.object(speech, "MAX_AUDIO", len(plain)):
+            self.assertEqual(plain, speech.append_timing(plain, [[10, "n"]]))
 
 
 if __name__ == "__main__":

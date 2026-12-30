@@ -6,14 +6,19 @@ Run behind an internal-only container network; HRMS supplies its own authenticat
 import hmac
 import io
 import json
+import operator
 import os
 from pathlib import Path
+import struct
 import threading
 import wave
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 MAX_AUDIO = 12 * 1024 * 1024
 MAX_TEXT = 2000
+MAX_CUES = 8192
+MAX_CUE_BYTES = 256 * 1024
+ALIGNMENTS = os.environ.get("PIPER_ALIGNMENTS", "true").lower() not in ("0", "false", "off")
 SLOT = threading.BoundedSemaphore(1)
 KEY = os.environ.get("SPEECH_API_KEY", "")
 WHISPER = None
@@ -35,7 +40,9 @@ def load_models():
     for language in ("en", "hi"):
         path = Path(os.environ.get("PIPER_" + language.upper() + "_MODEL", "/models/" + language + ".onnx"))
         if path.is_file() and Path(str(path) + ".json").is_file():
-            VOICES[language] = PiperVoice.load(str(path))
+            # Piper 1.8 exposes its duration tensor in memory when supported.
+            # The provisioned model files stay untouched.
+            VOICES[language] = PiperVoice.load(str(path), include_alignments=ALIGNMENTS)
     if not VOICES:
         raise RuntimeError("Provision at least one licensed Piper voice and its JSON configuration.")
 
@@ -72,18 +79,63 @@ def transcribe(audio, language):
     return json.dumps({"text": " ".join(parts), "draft": True}, ensure_ascii=False).encode()
 
 
-def synthesize(text, language):
+def append_timing(audio, cues):
+    """Append a padded RIFF chunk while keeping the PCM data chunk intact."""
+    if not cues or len(cues) > MAX_CUES:
+        return audio
+    payload = json.dumps(cues, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    if len(payload) > MAX_CUE_BYTES:
+        return audio
+    chunk = b"fvm1" + struct.pack("<I", len(payload)) + payload + b"\0" * (len(payload) % 2)
+    size = len(audio) + len(chunk)
+    if size > MAX_AUDIO:
+        return audio
+    return audio[:4] + struct.pack("<I", size - 8) + audio[8:] + chunk
+
+
+def timed_wave(audio, alignments):
+    """Never expose partial timings when one of Piper's sentences lacks alignment."""
+    if not alignments:
+        return audio
+    with wave.open(io.BytesIO(audio), "rb") as wav:
+        rate, samples = wav.getframerate(), wav.getnframes()
+    offset = 0
+    cues = []
+    try:
+        for item in alignments:
+            length = operator.index(item.num_samples)
+            if not length:
+                continue
+            offset += length
+            phoneme = item.phoneme
+            if length < 0 or offset > samples or not isinstance(phoneme, str) or not phoneme:
+                return audio
+            end_ms = round(offset * 1000 / rate)
+            if end_ms > (cues[-1][0] if cues else 0):
+                cues.append([end_ms, phoneme])
+                if len(cues) > MAX_CUES:
+                    return audio
+        return append_timing(audio, cues) if offset == samples else audio
+    except (AttributeError, TypeError, ValueError):
+        return audio
+
+
+def synthesize(text, language, lip_sync=False):
     if language not in VOICES:
         raise ValueError("The selected language voice has not been provisioned.")
     if not isinstance(text, str) or not 0 < len(text) <= MAX_TEXT:
         raise ValueError("Invalid question length.")
     output = io.BytesIO()
+    alignments = None
     with wave.open(output, "wb") as wav:
-        VOICES[language].synthesize_wav(text, wav)
+        if lip_sync and ALIGNMENTS:
+            alignments = VOICES[language].synthesize_wav(text, wav, include_alignments=True)
+        else:
+            VOICES[language].synthesize_wav(text, wav)
     audio = output.getvalue()
     if len(audio) > MAX_AUDIO:
         raise ValueError("Voice output exceeded the configured limit.")
-    return audio
+    return timed_wave(audio, alignments) if alignments else audio
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -131,7 +183,10 @@ class Handler(BaseHTTPRequestHandler):
             if self.path == "/transcribe":
                 self.reply(200, transcribe(body, language))
             else:
-                self.reply(200, synthesize(json.loads(body).get("text"), language), "audio/wav")
+                prompt = json.loads(body)
+                if not isinstance(prompt, dict):
+                    raise ValueError("Invalid speech request.")
+                self.reply(200, synthesize(prompt.get("text"), language, prompt.get("lipSync") == "v1"), "audio/wav")
         except (ValueError, KeyError, json.JSONDecodeError):
             self.reply(422, b'{"error":"Input could not be processed; review the answer manually"}')
         except Exception:

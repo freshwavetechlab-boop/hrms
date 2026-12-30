@@ -238,9 +238,17 @@ public sealed class InternalInterviewPolicyTests
     [Fact]
     public void Browser_events_are_allowlisted_payload_free_self_reported_evidence()
     {
-        var access = new InterviewAccess(Context(), Session("Live"), null);
+        var guided = Guided();
+        guided.Control = "AI";
+        var access = new InterviewAccess(Context(), guided, null);
         foreach (var kind in InternalInterviewPolicy.BrowserEvents)
             InternalInterviewPolicy.ValidateClientEvent(access, new(Guid.NewGuid().ToString(), kind, ""), Now);
+        foreach (var kind in InternalInterviewPolicy.BrowserEvents.Where(k => k.StartsWith("frame-")))
+        {
+            Assert.Throws<InternalInterviewException>(() => InternalInterviewPolicy.ValidateClientEvent(access, new(Guid.NewGuid().ToString(), kind, "image"), Now));
+            Assert.Throws<InternalInterviewException>(() => InternalInterviewPolicy.ValidateClientEvent(
+                new InterviewAccess(Context(), Session("Live"), null), new(Guid.NewGuid().ToString(), kind, ""), Now));
+        }
         Assert.Throws<InternalInterviewException>(() => InternalInterviewPolicy.ValidateClientEvent(access, new(Guid.NewGuid().ToString(), "paste", "private clipboard contents"), Now));
         var panel = access with { User = User(4, 20, "recruitment.interview.panel") };
         Assert.Throws<InternalInterviewException>(() => InternalInterviewPolicy.ValidateClientEvent(panel, new(Guid.NewGuid().ToString(), "blur", ""), Now));

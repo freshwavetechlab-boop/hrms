@@ -35,6 +35,7 @@ CREATE TABLE IF NOT EXISTS recruitment_interview_questions (
     Question TEXT NOT NULL,
     EvaluationCriteria TEXT NOT NULL,
     FollowUpInstructions TEXT NOT NULL,
+    ChoicesJson JSON NULL,
     IsActive BOOLEAN NOT NULL DEFAULT TRUE,
     CreatedByUserId INT NOT NULL,
     UpdatedAtUtc DATETIME(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6),

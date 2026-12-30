@@ -1,4 +1,4 @@
-import { useContext, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { useCallback, useContext, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import type { InterviewRoomProps } from './InterviewMediaRoom'
 import type { FrevMeetGrant } from '../types/internalInterviews'
 import { FrevMeetMedia, readPeers, type Peer } from '../services/frevMeetMedia'
@@ -36,8 +36,14 @@ export default function FrevMeetRoom(props: Props) {
   const [self, setSelf] = useState(0)
   const [capture, setCapture] = useState<Record<VideoSource, CaptureState>>(idle)
   const tracks = useRef<Record<VideoSource, CaptureState>>(idle)
+  const cameraFrameAt = useRef(-Infinity)
+  const ownCamera = useCallback(() => {
+    if (self > 0 && tracks.current.camera === 'active' && tracks.current.screen === 'active'
+        && performance.now() - cameraFrameAt.current < 1200) return canvases.current.get(key(self, 'camera'))
+  }, [self])
   const [visible, setVisible] = useState<Record<string, boolean>>({})
   const [pin, setPin] = useState('')
+  const [pilotStage, setPilotStage] = useState<HTMLDivElement | null>(null)
   const [busy, setBusy] = useState(false)
   const [blocked, setBlocked] = useState(false)
   const [notice, setNotice] = useState('')
@@ -159,7 +165,11 @@ export default function FrevMeetRoom(props: Props) {
           const call = media.current = new FrevMeetMedia(own, {
             send: transmit, blocked: setBlocked, error: setNotice,
             speaking: (slot, active) => setSpeaking(old => ({ ...old, [slot]: active })),
-            canvas: (slot, source) => canvases.current.get(key(slot, source)),
+            canvas: (slot, source) => {
+              const canvas = canvases.current.get(key(slot, source))
+              if (canvas && slot === own && source === 'camera') cameraFrameAt.current = performance.now()
+              return canvas
+            },
             video: (slot, source, active) => setVisible(old => ({ ...old, [key(slot, source)]: active })),
             capture: (source, state) => {
               tracks.current = { ...tracks.current, [source]: state }
@@ -291,6 +301,7 @@ export default function FrevMeetRoom(props: Props) {
     .filter(source => source === 'camera' || (peer.slot !== self && visible[key(peer.slot, source)]))
     .map(source => ({ ...peer, source, id: key(peer.slot, source) })))
   const featured = tiles.find(t => t.id === pin) ?? tiles.find(t => t.source === 'screen')
+  const showPilot = audioSession && props.interviewer?.candidate && capture.screen === 'active' && capture.camera === 'active'
   const time = clock.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
   return <section className="iv-call fm-call" ref={stage} aria-label="FrevMeet room">
     <div className="fm-top">
@@ -299,7 +310,8 @@ export default function FrevMeetRoom(props: Props) {
         {props.recording && '● Recording'}{props.recording && props.transcript && ' · '}{props.transcript && 'Transcription on'}
       </b>}
       {capture.screen === 'active' && <button className="fm-presenting" onClick={() => void video('screen')}>Sharing · Stop</button>}
-      {props.guide && <FrevMeetGuide {...props.guide} connected={connected} capture={capture} prepare={prepareQuestions}
+      {props.guide && <FrevMeetGuide key={props.guide.view.interviewId} {...props.guide} connected={connected}
+        ownCamera={ownCamera} capture={capture} prepare={prepareQuestions}
         blocked={busy || !!issue} onEvent={props.onEvent}/>}
       <small role="status">{status}</small><time>{time}</time>
       {document.fullscreenEnabled && <CallButton icon="full" label="Toggle fullscreen" onClick={() => void (document.fullscreenElement ? document.exitFullscreen() : stage.current?.parentElement?.requestFullscreen())} />}
@@ -312,9 +324,10 @@ export default function FrevMeetRoom(props: Props) {
       if ((kind === 'screen' || kind === 'camera') && capture[kind] === 'off') void video(kind)
     }}/>}
     <div className="iv-call-body">
-      {!connected ? <div className="fm-wait"><i/>{status}</div> : <div className={'fm-grid' + (featured ? ' focused' : '')} data-tiles={tiles.length} style={{
-        gridTemplateColumns: featured ? undefined : 'repeat(' + Math.ceil(Math.sqrt(tiles.length)) + ', minmax(0, 1fr))',
+      {!connected ? <div className="fm-wait"><i/>{status}</div> : <div className={'fm-grid' + (featured || showPilot ? ' focused' : '') + (showPilot && !featured ? ' fm-with-pilot' : '')} data-tiles={tiles.length} style={{
+        gridTemplateColumns: featured || showPilot ? undefined : 'repeat(' + Math.ceil(Math.sqrt(tiles.length)) + ', minmax(0, 1fr))',
       }}>
+        {showPilot && <div ref={setPilotStage} className={'iv-tile fm-pilot-stage' + (featured ? '' : ' fm-focus')} />}
         {tiles.map(t => <article key={t.id} className={'iv-tile ' + (featured?.id === t.id ? 'fm-focus ' : '') + (t.slot === self ? 'self' : 'panel')}>
           {!visible[t.id] && <span className="iv-avatar">
             {t.source === 'camera' && !t.muted && speaking[t.slot] && <VoiceRipples/>}
@@ -332,7 +345,7 @@ export default function FrevMeetRoom(props: Props) {
       </div>}
       {connected && audioSession && props.interviewer &&
         (!props.interviewer.candidate || (capture.screen === 'active' && capture.camera === 'active')) && <FrevMeetInterviewer {...props.interviewer}
-        media={audioSession} blocked={blocked} muted={me?.muted !== false}/>}
+        media={audioSession} pilotStage={pilotStage} blocked={blocked} muted={me?.muted !== false}/>}
       {pane && <aside className="iv-rail fm-rail" aria-label={pane}>
         <div className="iv-rail-title"><strong>{pane}</strong><CallButton icon="close" label="Close panel" onClick={() => setPane(undefined)}/></div>
         <div className="fm-scroll">

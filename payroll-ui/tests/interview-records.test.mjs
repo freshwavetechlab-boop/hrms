@@ -8,7 +8,7 @@ const context = vm.createContext({ exports: {} })
 vm.runInContext(ts.transpileModule(readFileSync(new URL('../src/services/interviewRecords.ts', import.meta.url), 'utf8'), {
   compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
 }).outputText, context)
-const { groupInterviewRecords, interviewProgress } = context.exports
+const { answerReviewLabel, groupInterviewRecords, interviewProgress } = context.exports
 const passed = (id, overrides = {}) => ({
   id, clientId: 2, applicationId: 4, candidateId: 8, roundCode: 'Round ' + id,
   status: 'Completed', result: 'Selected', ...overrides,
@@ -29,6 +29,18 @@ test('the active room stays accessible and closed attempts remain in newest-firs
     passed(1), passed(3, { roomStatus: 'Live', roomClosed: true })])
   assert.equal(group.current.id, 2)
   assert.deepEqual(Array.from(group.history, r => r.id), [3, 1])
+})
+
+test('answer evidence and pending checks belong to one round and never change hiring progress', () => {
+  const review = { answered: 4, cited: 2, verify: 1, pending: 1, manual: 1 }
+  const [group] = groupInterviewRecords([passed(1, { answerReview: review }), passed(2)])
+  assert.equal(answerReviewLabel(group.current.answerReview), '')
+  assert.equal(answerReviewLabel(group.history[0].answerReview), '2 of 4 answers with cited evidence · 1 to verify · 1 pending · 1 for manual review')
+  assert.equal(interviewProgress(group.current, group.history).percent, interviewProgress(passed(2), [passed(1)]).percent)
+  assert.equal(answerReviewLabel({ answered: 1, cited: 1, pending: 0, verify: 0, manual: 0 }), '1 of 1 answer with cited evidence')
+  assert.equal(answerReviewLabel({ answered: 3, cited: 0, pending: 0, verify: 0, manual: 0, mcqGraded: 3, mcqCorrect: 2 }), '2 of 3 graded MCQs correct')
+  assert.equal(answerReviewLabel({ answered: 4, cited: 1, pending: 0, verify: 0, manual: 0, mcqGraded: 3, mcqCorrect: 0 }),
+    '0 of 3 graded MCQs correct · 1 of 1 answer with cited evidence')
 })
 
 test('uses the job plan and latest attempt, including named rounds in different stages', () => {
@@ -81,4 +93,13 @@ test('older paged API falls back to grouping the scoped list before pagination o
   const match = await service.exports.getInterviewsPage({ ...query, search: 'Earlier' })
   assert.equal(match.data.total, 1)
   assert.deepEqual(Array.from(match.data.rows, row => row.id), [3, 1])
+  const unsupported = await service.exports.getInterviewsPage({ ...query, review: 'verify' })
+  assert.equal(unsupported.ok, false)
+  assert.equal(unsupported.data, null)
+  api.getJsonResult = async url => {
+    assert.equal(new URL(url, 'https://example.invalid/').searchParams.get('review'), 'verify')
+    return { ok: true, data: { groupedByApplication: true, reviewFilter: 'verify', rows: [passed(2)], total: 1 } }
+  }
+  const filtered = await service.exports.getInterviewsPage({ ...query, review: 'verify' })
+  assert.equal(filtered.data.total, 1)
 })

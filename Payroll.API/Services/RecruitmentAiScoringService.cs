@@ -931,10 +931,10 @@ ORDER BY (ScopeClientId=@ClientId) DESC LIMIT 1", new { ClientId = clientId }) ?
                 var detail = ProviderErrorDetail(body);
                 var error = $"{ProviderLabel(settings.ProviderCode)} returned HTTP {(int)response.StatusCode}{(string.IsNullOrWhiteSpace(detail) ? "." : $": {detail}")}";
                 if (attempt == 3 || !IsTransientProviderStatus(response.StatusCode))
-                    return new ProviderSendResult(false, "ProviderError", error, body);
+                    return new ProviderSendResult(false, "ProviderError", error, body, (int)response.StatusCode);
                 var delay = ProviderRetryDelay(response, body, attempt);
                 if (!delay.HasValue)
-                    return new ProviderSendResult(false, "ProviderError", error, body);
+                    return new ProviderSendResult(false, "ProviderError", error, body, (int)response.StatusCode);
                 observation?.Dispose(); // Provider-attempt duration excludes the retry backoff.
                 await Task.Delay(delay.Value, timeout.Token);
             }
@@ -1284,11 +1284,24 @@ WHERE table_schema=DATABASE() AND table_name='recruitment_ai_scoring_settings' A
         return result;
     }
 
-    private static string ExtractResponseJson(string body, string providerCode)
+    private static string ExtractResponseJson(string body, string providerCode, bool requireComplete = false)
     {
         if (LocalLlmProtocol.IsLocal(providerCode)) return LocalLlmProtocol.ReadResponse(body);
         using var response = JsonDocument.Parse(body);
         var provider = NormalizeProvider(providerCode);
+        if (requireComplete)
+        {
+            var (item, property, expected) = provider switch
+            {
+                "Gemini" => (response.RootElement.GetProperty("candidates")[0], "finishReason", "STOP"),
+                "Anthropic" => (response.RootElement, "stop_reason", "end_turn"),
+                _ => (response.RootElement.GetProperty("choices")[0], "finish_reason", "stop")
+            };
+            // Some compatible endpoints omit this field. Never accept an explicit
+            // truncation or safety block, even when the partial text parses as JSON.
+            if (item.TryGetProperty(property, out var reason) && reason.GetString() != expected)
+                throw new JsonException();
+        }
         var text = provider switch
         {
             "Gemini" => response.RootElement.GetProperty("candidates")[0].GetProperty("content").GetProperty("parts")[0].GetProperty("text").GetString() ?? "{}",

@@ -1,13 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
-import vm from 'node:vm'
-import ts from 'typescript'
-const context = vm.createContext({ exports: {} })
-vm.runInContext(ts.transpileModule(readFileSync(new URL('../src/services/interviewReviewEvidence.ts', import.meta.url), 'utf8'), {
-  compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
-}).outputText, context)
-const { interviewAiErrors, readInterviewSummary, buildInterviewReport } = context.exports
+import { interviewAiErrors, readInterviewSummary, buildInterviewReport } from '../src/services/interviewReviewEvidence.ts'
 const event = (id, kind, eventKey, text = '') => ({ id, kind, eventKey, text })
 
 test('retry alone does not hide failed work; durable recovery resolves only its own answer', () => {
@@ -70,6 +63,29 @@ test('manual review is explicit for invalid, ungrounded or mislinked feedback', 
     const report = buildInterviewReport(session, [question, answer, { ...review, text }])
     assert.equal(report.rows[0].state, 'manual')
     assert.equal(report.reviewed, 0)
+  }
+})
+
+test('panel verification questions are tied to exact answer and frozen criterion excerpts, including follow-ups', () => {
+  const detail = { ...note, criterionQuote: 'timeouts and retries', verificationQuestion: 'How did you choose a timeout?' }
+  const reviewed = { ...review, text: JSON.stringify([detail]) }
+  const first = buildInterviewReport(session, [question, answer, reviewed]).rows[0]
+  assert.equal(first.observations[0].criterionQuote, detail.criterionQuote)
+  assert.equal(first.observations[0].verificationQuestion, detail.verificationQuestion)
+  const follow = { ...question, id: 20, source: 'ai-bank-followup', questionEventId: 12 }
+  const followAnswer = { ...answer, id: 21, questionEventId: 20 }
+  const followReview = { ...reviewed, id: 22, questionEventId: 20, eventKey: 'review:21',
+    text: JSON.stringify([{ ...detail, questionEventId: 20, answerEventId: 21 }]) }
+  assert.equal(buildInterviewReport(session, [question, follow, followAnswer, followReview]).rows[1].state, 'clarify')
+  assert.equal(buildInterviewReport(session, [{ ...question, source: 'panel' }, answer, reviewed]).rows[0].state, 'manual')
+  for (const change of [
+    { criterionQuote: 'Timeouts and retries' }, { criterionQuote: 'Never asked' }, { criterionQuote: {} },
+    { criterionQuote: '.' }, { evidenceQuote: '.' },
+    { verificationQuestion: 'Why? And how?' }, { verificationQuestion: 'Check https://example.org?' },
+    { verificationQuestion: 'First line\nNext line?' }, { verificationQuestion: 'a'.repeat(240) + '?' }, { kind: 'skillEvidence' },
+  ]) {
+    const invalid = { ...reviewed, text: JSON.stringify([{ ...detail, ...change }]) }
+    assert.equal(buildInterviewReport(session, [question, answer, invalid]).rows[0].state, 'manual')
   }
 })
 

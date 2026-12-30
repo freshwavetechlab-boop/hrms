@@ -38,6 +38,24 @@
 .fm-turn button:is(.fm-primary,.fm-action) { display:inline-flex; align-items:center; justify-content:center; gap:6px; font:600 13px/1.35 "Segoe UI",sans-serif; padding:10px 12px; border-radius:11px; min-height:39px; }
 .fm-answer-box button { flex:1 0 auto; }
 .fm-answer-box svg { width:17px; height:17px; }
+.fm-choices { min-width:0; border:0; padding:0; margin:0; }
+.fm-choices legend { font-size:14px; font-weight:650; color:#20466b; border:0; padding:0; margin-bottom:7px; }
+.fm-choices label {
+  display:flex; align-items:baseline; gap:7px; min-height:42px; padding:10px; margin:0;
+  font-weight:400; color:#16324f; background:#f9fcff; border:1px solid #cbdff2; border-radius:10px; cursor:pointer;
+}
+.fm-choices label + label { margin-top:6px; }
+.fm-choices input { flex:none; width:16px; height:16px; margin:2px 0 0; align-self:flex-start; accent-color:#086bc1; }
+.fm-choices b { flex:none; }
+.fm-choices span { flex:1; min-width:0; }
+.fm-turn:has(.fm-choices) :is(.fm-conversation,.fm-answer-prefs) { display:inline-flex; align-items:center; max-width:100%; margin:8px 10px 0 0; }
+.fm-choices label:has(input:checked),.fm-panel-choices li.selected { color:#074980; background:#e5f3ff; border-color:#0f78cf; }
+.fm-choices label:has(input:focus-visible) { outline:2px solid #086bc1; outline-offset:2px; }
+.fm-choices:disabled label { cursor:default; }
+.fm-choices span,.fm-panel-choices li { white-space:pre-wrap; overflow-wrap:anywhere; }
+.fm-panel-choices { padding-inline-start:24px; }
+.fm-panel-choices li { padding:6px; border-radius:8px; }
+.fm-panel-choices li::marker,.fm-choices b { color:#075caa; font-weight:650; }
 .fm-voice-bar { justify-content:space-between; padding:8px 12px; color:#084a89; background:#d7ebff; border-radius:12px; font-weight:600; font-size:13px; }
 .fm-voice-bar button { border:0; color:#075698; font:inherit; background:#ffffffc9; border-radius:8px; padding:5px 10px; cursor:pointer; }
 .fm-voice-state > span { display:flex; align-items:center; gap:3px; height:22px; }
@@ -47,6 +65,19 @@
 .fm-voice-state i:nth-child(2n) { animation-delay:-.38s; }
 .fm-voice-state i:nth-child(3n) { animation-delay:-.65s; }
 @keyframes fm-speech { to { height:21px } }
+.fm-voice-bar { flex-wrap:wrap; }
+.fm-voice-state.clarifying i { animation:fm-speech .72s ease-in-out infinite alternate; }
+.fm-simpler { background:#e0f6f3; color:#154f56; border-inline-start:3px solid #169183; border-radius:10px; padding:10px 12px; margin:10px 0; }
+.fm-simpler strong { display:block; font-size:12px; margin-bottom:4px; }
+.fm-conversation { display:flex; flex-wrap:wrap; gap:7px; margin:10px 0; }
+.fm-conversation select,.fm-turn .fm-conversation .fm-action {
+  cursor:pointer; max-width:100%; color:#104676; border:1px solid #b6d3ef; border-radius:10px;
+  background:linear-gradient(180deg,#fff,#e6f2ff); padding:7px 9px; font:600 13px/1.4 "Segoe UI",sans-serif;
+  box-shadow:0 2px 4px #18466c0d;
+}
+.fm-conversation :disabled { opacity:.55; cursor:default; }
+.fm-conversation :focus-visible { outline:2px solid #0869b6; outline-offset:2px; }
+.fm-turn .fm-conversation button { flex:auto; }
 .fm-answer-prefs { gap:8px 14px; font-size:12px; }
 .fm-answer-prefs label { gap:6px; cursor:pointer; }
 .fm-shell .fm-answer-prefs input[type=checkbox] { width:15px; height:15px; margin:0; }
@@ -64,7 +95,9 @@
   .fm-interviewer .fm-pilot { height:38px; width:38px; }
   .fm-turn h2 { margin:8px 0; font-size:16px; }
   .fm-answer-box { padding:10px; margin:10px 0 0; }
-  .fm-answer-box textarea { height:70px; }
+  .fm-answer-box textarea { height:60px; }
+  .fm-turn .fm-answer-box { margin-top:8px; }
+  .fm-turn .fm-answer-box footer,.fm-turn .fm-conversation,.fm-turn .fm-answer-prefs { margin-top:7px; }
 }
 @media (max-height:500px) {
   .fm-interviewer { flex-basis:48%; }

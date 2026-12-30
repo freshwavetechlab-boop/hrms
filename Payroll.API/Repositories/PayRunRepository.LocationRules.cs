@@ -444,6 +444,7 @@ public partial class PayRunRepository
                 ReferenceLocationId = splitSetupJson is null ? request.WorkLocationId : null } };
         try
         {
+            if (pfPeriod is not null) pfPeriod = ResolveGlobalPfSplit(pfPeriod, EmployeePfCoverage.Capping(personalJson));
             employee.PfPolicyPeriod = ApplyPfPreviewAttendance(result, pfPeriod, divisor!.Value, request.PayableDays!.Value, request.PfPayableDaysBeforeChange);
             ResolvePayrollMonths(employee.PayrollDateOfBirth, request.PayPeriod, employee.PersonalJson).AddInputs(result.Inputs);
             employee.PfInputs.AddInputs(result.Inputs);

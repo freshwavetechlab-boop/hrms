@@ -34,9 +34,9 @@
 .ire-excerpt { display:-webkit-box; -webkit-box-orient:vertical; -webkit-line-clamp:2; overflow:hidden; margin:4px 0 7px; }
 .ire-picker { display:none; }
 .ire-state,.ire-draft { display:inline-flex; align-items:center; font-size:12px; line-height:1.4; font-weight:600; color:#3a5877; background:#ecf2f9; border-radius:14px; padding:3px 9px; }
-.ire-state.ready { background:#dcf5ef; color:#00685b; }
+.ire-state.ready,.ire-state.correct { background:#dcf5ef; color:#00685b; }
 .ire-state.clarify,.ire-state.manual,.ire-state.timedOut { color:#855000; background:#fff0c9; }
-.ire-state.failed { background:#ffe6e9; color:#a32b42; }
+.ire-state.failed,.ire-state.incorrect { background:#ffe6e9; color:#a32b42; }
 .ire-state.pending,.ire-draft { color:#51409a; background:#eae5ff; }
 .ire-detail,.ire-section,.ire-replay { min-width:0; display:grid; gap:14px; padding:18px 20px 20px; }
 .ire-detail { border-left:1px solid #dfecf8; }
@@ -46,6 +46,13 @@
 .ire-card p,.ire-card blockquote,.ire-detail h2 { white-space:pre-wrap; }
 .ire-pair .ire-card p { max-height:clamp(180px,31dvh,380px); overflow:auto; }
 .ire-card small { margin-top:auto; padding-top:3px; font-size:12px; }
+.ire-choices { display:grid; gap:6px; padding:0; margin:0; list-style:none; }
+.ire-choices li { display:flex; align-items:baseline; flex-wrap:wrap; gap:5px 8px; border:1px solid var(--iv-edge); border-radius:10px; padding:8px 10px; background:#f7fbff; }
+.ire-choices span { flex:1 1 160px; min-width:0; overflow-wrap:anywhere; white-space:pre-wrap; }
+.ire-choices li.correct { background:#ecf9f5; border-color:#97d9c9; color:#075f58; }
+.ire-choices li.selected { background:#fff4f5; border-color:#f2c9ce; color:#8e2340; }
+.ire-choices strong { font-size:12px; }
+.ire-choice-links { display:flex; flex-wrap:wrap; gap:6px; }
 .ire-answer { background:linear-gradient(115deg,#f0f8ff,#fff); }
 .ire-expected { background:linear-gradient(115deg,#ecf9f5,#fcfffe); border-color:#c2e6df; }
 .ire-expected h3 { color:#075f58; }
@@ -56,6 +63,26 @@
 .ire-observation { display:grid; gap:5px; }
 .ire-observation + .ire-observation { border-top:1px solid #e1e1f9; padding-top:12px; }
 .ire-observation blockquote { color:#434567; background:#ffffffd9; padding:7px 12px; border-left:3px solid #9285df; border-radius:3px 8px 8px 3px; }
+.ire-observation b { display:block; font-size:12px; margin-bottom:2px; }
+.ire-observation .ire-criterion { color:#165d56; border-color:#46a196; }
+.ire-observation .ire-verify { padding:7px 12px; color:#0c528f; background:#e5f3ff; border-radius:8px; }
+.ire-activity { gap:10px; }
+.ire-activity header { display:flex; gap:7px 18px; flex-wrap:wrap; align-items:center; justify-content:space-between; padding:12px 14px;
+  border-radius:14px; border:1px solid var(--iv-edge); background:linear-gradient(110deg,#e2f1ff,#f5fbff); }
+.ire-activity header strong { color:#085899; font-size:22px; font-variant-numeric:tabular-nums; }
+.ire-activity p { color:var(--iv-muted); font-size:13px; }
+.ire-activity dl { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,138px),1fr)); gap:8px; margin:0; }
+.ire-activity dl > div { padding:8px 12px; border:1px solid var(--iv-edge); border-radius:12px; background:linear-gradient(115deg,#edf7ff,#fff); }
+.ire-activity dt { color:#355777; font-size:13px; }
+.ire-activity dd { margin:0; color:#075caa; font-size:19px; font-weight:650; }
+.ire-activity-log { min-width:0; overflow:auto; max-height:clamp(180px,33dvh,420px); border:1px solid var(--iv-edge); border-radius:12px; }
+.ire-activity-log:focus-visible { outline:2px solid var(--iv-blue); outline-offset:1px; }
+.ire-activity table { width:100%; table-layout:fixed; border-spacing:0; font-variant-numeric:tabular-nums; }
+.ire-activity :is(th,td) { padding:8px clamp(5px,1vw,14px); text-align:left; font-size:13px; }
+.ire-activity th { position:sticky; top:0; color:#1e517f; background:#edf6ff; }
+.ire-activity td { border-top:1px solid #dfecf8; }
+.ire-frame-log { border-top:1px solid var(--iv-edge); padding-block:10px; }
+.ire-frame-log p { margin-block:8px; }
 .ire-source { display:flex; align-items:center; gap:12px; text-align:left; font-weight:400; }
 .ire-source b { color:#075caa; }
 .ire-source .anticon { margin-left:auto; }

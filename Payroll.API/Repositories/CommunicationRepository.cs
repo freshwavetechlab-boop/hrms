@@ -7,6 +7,7 @@ using Dapper;
 using Microsoft.AspNetCore.DataProtection;
 using MySqlConnector;
 using Payroll.API.Models;
+using Payroll.API.Services;
 
 namespace Payroll.API.Repositories;
 
@@ -343,6 +344,14 @@ ORDER BY p.Channel,p.ClientId DESC,p.AccountName", new { ClientId = scopedClient
         var channel = CommunicationChannels.Normalize(request.Channel);
         if (channel is not (CommunicationChannels.Sms or CommunicationChannels.WhatsApp)) return (null, "Only Sms and WhatsApp provider accounts are supported here.");
         var providerCode = request.ProviderCode.Trim();
+        if (providerCode.Equals(OpenWaGateway.Code, StringComparison.OrdinalIgnoreCase))
+        {
+            if (!string.IsNullOrWhiteSpace(request.ApiKey) || !string.IsNullOrWhiteSpace(request.AccessToken) || !string.IsNullOrWhiteSpace(request.BaseUrl))
+                return (null, "The HRMS WhatsApp connection is managed on the API server. Refresh settings to continue.");
+            if (channel != CommunicationChannels.WhatsApp || !Regex.IsMatch(request.PhoneNumberId.Trim(), @"^\+?[1-9][0-9]{7,14}$"))
+                return (null, "Enter the WhatsApp business number including the country code.");
+            providerCode = OpenWaGateway.Code;
+        }
         if (!CodePattern.IsMatch(providerCode)) return (null, "Provider code must contain only letters, numbers, dot, dash or underscore.");
         if (string.IsNullOrWhiteSpace(request.AccountName)) return (null, "Account name is required.");
         if (!string.IsNullOrWhiteSpace(request.BaseUrl) && !IsSafeProviderUrl(request.BaseUrl)) return (null, "Provider base URL must be an HTTPS URL (HTTP is allowed only for localhost development).");
@@ -355,6 +364,8 @@ ORDER BY p.Channel,p.ClientId DESC,p.AccountName", new { ClientId = scopedClient
         var existing = request.Id > 0 ? await db.QueryFirstOrDefaultAsync<ProviderSecretRow>("SELECT * FROM communication_provider_accounts WHERE Id=@Id", request) : null;
         if (request.Id > 0 && existing is null) return (null, "Provider account not found.");
         if (existing is not null && !CanWriteClient(user, existing.ClientId)) return (null, "Provider account is outside your writable client scope.");
+        if (existing != null && OpenWaGateway.Matches(existing) && (clientId != existing.ClientId || providerCode != OpenWaGateway.Code))
+            return (null, "Keep the linked WhatsApp account in its original client. Add a separate connection for a different client.");
         var duplicate = await db.ExecuteScalarAsync<int>(@"SELECT COUNT(*) FROM communication_provider_accounts
 WHERE Id<>@Id AND Channel=@Channel AND ProviderCode=@ProviderCode AND ((ClientId IS NULL AND @ClientId IS NULL) OR ClientId=@ClientId)",
             new { request.Id, Channel = channel, ProviderCode = providerCode, ClientId = clientId });
@@ -512,7 +523,7 @@ ORDER BY t.IsActive DESC,t.Channel,t.Name", new { ClientId = scopedClientId, Cha
         var channel = CommunicationChannels.Normalize(request.Channel);
         if (channel == CommunicationChannels.Email) body = SanitizeHtml(body);
         var selected = await ResolveRecipientsAsync(db, request);
-        var prepared = PrepareRecipients(selected, channel, subject, body, template, user);
+        var prepared = await PrepareCampaign(db, request.ClientId, selected, channel, subject, body, template, user);
         var (attachmentIds, attachmentError) = await ResolveDraftAttachmentsAsync(db, request.DraftId, request.ClientId, user.Id);
         if (!string.IsNullOrWhiteSpace(attachmentError)) return (null, attachmentError);
         if (channel == CommunicationChannels.Sms && attachmentIds.Count > 0) return (null, "SMS does not support file attachments. Remove the files or switch channel.");
@@ -733,7 +744,9 @@ WHERE Id=@DraftId AND CreatedByUserId=@UserId AND Status='Draft'", new { DraftId
             var sender = request.Sender.Trim();
             var candidates = await db.QueryAsync<(int Id, string Mobile)>(@"SELECT e.Id,COALESCE(p.Mobile,'') Mobile FROM employees e LEFT JOIN employeepersonaldetails p ON p.EmployeeId=e.Id WHERE e.ClientId=@ClientId AND e.IsActive=TRUE", new { ClientId = provider.ClientId });
             var senderDigits = Digits(sender);
-            var employeeId = candidates.FirstOrDefault(x => SameMobile(x.Mobile, senderDigits)).Id;
+            var matching = candidates.Where(x => SameMobile(x.Mobile, senderDigits)).Take(2).ToList();
+            if (matching.Count > 1) return new() { Message = "This number matches multiple employees." };
+            var employeeId = matching.FirstOrDefault().Id;
             if (employeeId <= 0) return new() { Message = "Inbound sender does not match an active employee in this client." };
             await using var tx = await db.BeginTransactionAsync();
             var conversationId = await UpsertConversationAsync(db, tx, provider.ClientId.Value, employeeId, provider.Channel, sender, request.Body, true);
@@ -769,7 +782,7 @@ VALUES (@ConversationId,@ProviderAccountId,'Inbound','Text',@Subject,@Body,'Rece
         await using var db = Db();
         await db.OpenAsync(cancellationToken);
         await SyncEmailQueueAsync(db, cancellationToken);
-        var pending = (await db.QueryAsync<PendingMessageRow>(@"SELECT m.*,cv.ClientId,cv.Channel,cv.Destination,t.ProviderTemplateCode,t.LanguageCode
+        var pending = (await db.QueryAsync<PendingMessageRow>(@"SELECT m.*,cv.ClientId,cv.EmployeeId,cv.Channel,cv.Destination,t.ProviderTemplateCode,t.LanguageCode,r.Destination AS CampaignDestination
 FROM employee_communication_messages m JOIN employee_communication_conversations cv ON cv.Id=m.ConversationId
 LEFT JOIN employee_communication_recipients r ON r.Id=m.CampaignRecipientId
 LEFT JOIN employee_communication_campaigns ca ON ca.Id=r.CampaignId LEFT JOIN communication_templates t ON t.Id=ca.TemplateId
@@ -791,7 +804,22 @@ WHERE m.Direction='Outbound' AND m.Status IN ('Pending','Retry') AND m.EmailQueu
             var started = DateTime.UtcNow;
             try
             {
-                var result = await sender.SendAsync(ToProviderContext(provider), new(message.Destination, message.Subject, message.Body, message.ProviderTemplateCode, message.LanguageCode), cancellationToken);
+                var command = new CommunicationSendCommand(message.Destination, message.Subject, message.Body, message.ProviderTemplateCode, message.LanguageCode)
+                    { MessageId = message.Id, ClientId = message.ClientId };
+                if (OpenWaGateway.Matches(provider))
+                {
+                    var numbers = await UniqueWhatsAppNumbers(db, provider, message.ClientId);
+                    if (provider.ClientId.HasValue && provider.ClientId != message.ClientId ||
+                        numbers.GetValueOrDefault(message.EmployeeId) != message.Destination ||
+                        message.CampaignRecipientId.HasValue && message.CampaignDestination != message.Destination)
+                    {
+                        await FailMessageAsync(db, message, "MobileChanged", "The employee number changed or is shared. Check Employee Master.", provider.Id);
+                        continue;
+                    }
+                    command = command with { AttachmentIds = (await db.QueryAsync<long>(
+                        "SELECT EntityAttachmentId FROM employee_communication_message_attachments WHERE MessageId=@Id ORDER BY Id", new { message.Id })).ToList() };
+                }
+                var result = await sender.SendAsync(ToProviderContext(provider), command, cancellationToken);
                 await RecordAttemptAsync(db, message, provider.Id, result, started);
                 if (result.Success)
                 {
@@ -828,7 +856,7 @@ WHERE m.Direction='Outbound' AND m.Status IN ('Pending','Retry') AND m.EmailQueu
         if (string.IsNullOrWhiteSpace(body)) result.Warnings.Add("Message body is required.");
         if (channel == CommunicationChannels.Email && string.IsNullOrWhiteSpace(subject)) result.Warnings.Add("Email subject is required.");
         var selected = await ResolveRecipientsAsync(db, request);
-        var prepared = PrepareRecipients(selected, channel, subject, body, template, user);
+        var prepared = await PrepareCampaign(db, request.ClientId, selected, channel, subject, body, template, user);
         result.SelectedCount = prepared.Count;
         result.EligibleCount = prepared.Count(x => x.IsEligible);
         result.ExcludedCount = prepared.Count(x => !x.IsEligible);
@@ -986,12 +1014,22 @@ ON DUPLICATE KEY UPDATE Id=LAST_INSERT_ID(Id),Destination=VALUES(Destination),St
 VALUES (NULL,'EMPLOYEE_COMMUNICATION',@ResourceType,@ResourceId,@clientId,@ToJson,'[]','[]',@subject,@body,'Pending'); SELECT LAST_INSERT_ID();",
             new { ResourceType = recipientId.HasValue ? "EmployeeCommunicationRecipient" : "EmployeeCommunicationMessage", ResourceId = (recipientId ?? messageId ?? 0).ToString(), clientId, ToJson = JsonSerializer.Serialize(new[] { destination }), subject, body }, tx);
 
-    private async Task<ProviderSecretRow?> FindEffectiveProviderAsync(MySqlConnection db, int clientId, string channel, System.Data.IDbTransaction? tx = null) =>
-        await db.QueryFirstOrDefaultAsync<ProviderSecretRow>(@"SELECT * FROM communication_provider_accounts WHERE Channel=@channel AND IsEnabled=TRUE AND DeliveryPaused=FALSE AND (ClientId=@clientId OR ClientId IS NULL) ORDER BY (ClientId=@clientId) DESC,Id DESC LIMIT 1", new { clientId, channel }, tx);
+    private async Task<ProviderSecretRow?> FindEffectiveProviderAsync(MySqlConnection db, int clientId, string channel, System.Data.IDbTransaction? tx = null)
+    {
+        // A paused client connection must not silently switch to a different WhatsApp number.
+        var account = await db.QueryFirstOrDefaultAsync<ProviderSecretRow>(@"SELECT * FROM communication_provider_accounts
+WHERE Channel=@channel AND (ClientId=@clientId OR ClientId IS NULL)
+AND ((IsEnabled=TRUE AND DeliveryPaused=FALSE) OR (Channel='WhatsApp' AND ProviderCode='OpenWA'))
+ORDER BY (ClientId=@clientId) DESC,(Channel='WhatsApp' AND ProviderCode='OpenWA') DESC,Id DESC LIMIT 1",
+            new { clientId, channel }, tx);
+        return account is { IsEnabled: true, DeliveryPaused: false } ? account : null;
+    }
 
     private ICommunicationChannelSender? FindSender(string channel, string providerCode) => senders.FirstOrDefault(x => x.Channel.Equals(channel, StringComparison.OrdinalIgnoreCase) && x.ProviderCode.Equals(providerCode, StringComparison.OrdinalIgnoreCase));
 
-    private CommunicationProviderContext ToProviderContext(ProviderSecretRow row) => new()
+    private CommunicationProviderContext ToProviderContext(ProviderSecretRow row) => OpenWaGateway.Matches(row)
+        ? new CommunicationProviderContext { Account = row }
+        : new CommunicationProviderContext
     {
         Account = row,
         ApiKey = Unprotect(row.ApiKeyCipherText),
@@ -1162,6 +1200,8 @@ WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME=@TableName AND COLUMN_NAME=@ColumnN
     }
     private sealed class PendingMessageRow : EmployeeCommunicationMessage
     {
+        public int EmployeeId { get; set; }
+        public string? CampaignDestination { get; set; }
         public int ClientId { get; set; }
         public string Channel { get; set; } = string.Empty;
         public string Destination { get; set; } = string.Empty;

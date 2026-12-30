@@ -488,8 +488,24 @@ public class OverrideApplicationScoreRequest
     public bool KeepCurrentStage { get; set; }
 }
 
+// Number of submitted answers in each category, never a candidate rating. One answer
+// may cite a criterion while still leaving another point to verify.
+public sealed class InterviewReviewCounts
+{
+    [JsonIgnore] public long InterviewId { get; set; }
+    public int Answered { get; set; }
+    public int McqGraded { get; set; }
+    public int McqCorrect { get; set; }
+    public int Cited { get; set; }
+    public int Verify { get; set; }
+    public int Pending { get; set; }
+    public int Manual { get; set; }
+}
+
 public class RecruitmentInterview
 {
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public InterviewReviewCounts? AnswerReview { get; set; }
     public int PlannedRoundCount { get; set; }
     public bool ReachedOffer { get; set; }
     public bool RoomClosed { get; set; }
@@ -555,6 +571,7 @@ public class RecruitmentInterview
 public sealed class RecruitmentInterviewsPage
 {
     public bool GroupedByApplication { get; init; }
+    public string ReviewFilter { get; init; } = "";
     public IReadOnlyList<RecruitmentInterview> Rows { get; set; } = [];
     public long Total { get; set; }
     public int Page { get; set; } = 1;

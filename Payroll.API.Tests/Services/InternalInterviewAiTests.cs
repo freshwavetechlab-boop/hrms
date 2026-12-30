@@ -108,6 +108,8 @@ public sealed class InternalInterviewAiTests
     [InlineData("reject", "I tested authentication")]
     [InlineData("skillEvidence", "I have 20 years of experience")]
     [InlineData("skillEvidence", "")]
+    [InlineData("skillEvidence", " ")]
+    [InlineData("skillEvidence", ".")]
     public void Unsupported_categories_and_fabricated_evidence_are_rejected(string kind, string evidenceQuote)
     {
         var body = JsonSerializer.SerializeToElement(new { observations = new[] { new { kind, note = "Unsupported claim", evidenceQuote } } });
@@ -118,6 +120,8 @@ public sealed class InternalInterviewAiTests
     {
         var fake = new ForbiddenModel(); var service = new InternalInterviewAiService(fake);
         await Assert.ThrowsAsync<InternalInterviewException>(() => service.ReviewAnswerAsync(Question, new() { InterviewId = 7, Id = 3, Kind = "blur", QuestionEventId = 1 }, "test criteria", default));
+        await Assert.ThrowsAsync<InternalInterviewException>(() => service.ReviewAnswerAsync(Question, new() { InterviewId = 7, Id = 3, Kind = "transcript", Text = "unsubmitted", QuestionEventId = 1 }, "test criteria", default));
+        await Assert.ThrowsAsync<InternalInterviewException>(() => service.ReviewAnswerAsync(Question, new() { InterviewId = 7, Id = 3, Kind = "answer", Actor = "panel:7", Text = "panel-only note", QuestionEventId = 1 }, "test criteria", default));
         await Assert.ThrowsAsync<InternalInterviewException>(() => service.ReviewAnswerAsync(Question, new() { InterviewId = 8, Id = 3, Kind = "answer", QuestionEventId = 1 }, "test criteria", default));
         Assert.Equal(0, fake.Calls);
     }
@@ -130,6 +134,90 @@ public sealed class InternalInterviewAiTests
         Assert.Equal(Answer.Id, note.AnswerEventId);
         Assert.Equal(Question.Id, note.QuestionEventId);
         Assert.Equal("HTTP 403", note.EvidenceQuote);
+        Assert.DoesNotContain("criterionQuote", JsonSerializer.Serialize(note, InternalInterviewSession.Json));
+    }
+
+    [Fact]
+    public async Task Scenario_probe_review_links_both_sources_and_keeps_the_check_panel_only()
+    {
+        const string expected = "Measure renewal uplift against a baseline and account for the promotion.";
+        const string probe = "Which baseline did you use to measure the improvement?";
+        var followUp = new InternalInterviewEvent { Id = 5, InterviewId = 7, QuestionEventId = 4, Kind = "question", Text = "How did you measure impact?" };
+        var submission = new InternalInterviewEvent { Id = 6, InterviewId = 7, QuestionEventId = 5, Kind = "answer", Actor = "candidate", Text = "Renewals दस प्रतिशत बढ़े थे।" };
+        var main = new InternalInterviewEvent { Id = 4, InterviewId = 7, Kind = "question", Text = "Describe a discount campaign you ran." };
+        var model = new ScenarioModel(JsonSerializer.SerializeToElement(new { observations = new[] {
+            new { kind = "needsHumanReview", note = "The reported increase does not identify the comparison period.",
+                evidenceQuote = "दस प्रतिशत बढ़े", criterionQuote = "against a baseline", verificationQuestion = probe }
+        } }));
+        var service = new InternalInterviewAiService(model);
+        var note = Assert.Single(await service.ReviewAnswerAsync(followUp, submission, expected, default, main));
+        using var data = JsonDocument.Parse(model.Prompt);
+        Assert.Equal(main.Text, data.RootElement.GetProperty("mainQuestion").GetString());
+        Assert.Equal(followUp.Text, data.RootElement.GetProperty("question").GetProperty("Text").GetString());
+        Assert.Contains("दस प्रतिशत", model.Prompt);
+        Assert.Equal(followUp.Id, note.QuestionEventId);
+        Assert.Equal(submission.Id, note.AnswerEventId);
+        Assert.Equal("दस प्रतिशत बढ़े", note.EvidenceQuote);
+        Assert.Equal("against a baseline", note.CriterionQuote);
+        Assert.Equal(probe, note.VerificationQuestion);
+        var serialized = JsonSerializer.SerializeToElement(note, InternalInterviewSession.Json);
+        Assert.Equal(note.CriterionQuote, serialized.GetProperty("criterionQuote").GetString());
+        Assert.Equal(probe, serialized.GetProperty("verificationQuestion").GetString());
+    }
+
+    [Theory]
+    [InlineData("Trust score 90%")]
+    [InlineData("I recommend hiring this person.")]
+    [InlineData("The applicant appears dishonest.")]
+    [InlineData("Reject this candidate.")]
+    public void Hiring_or_trust_verdicts_in_draft_text_are_rejected_even_with_real_quotes(string note)
+    {
+        var body = JsonSerializer.SerializeToElement(new { observations = new[] {
+            new { kind = "skillEvidence", note, evidenceQuote = "verified HTTP 403" }
+        } });
+        Assert.Throws<InternalInterviewException>(() => InternalInterviewAiService.ValidateReview(body, Question, Answer));
+    }
+
+    [Theory]
+    [InlineData("needsHumanReview", "tenant isolation", "Explain? Why?")]
+    [InlineData("needsHumanReview", "tenant isolation", "Go to https://example.com?")]
+    [InlineData("needsHumanReview", "Tenant Isolation", "What did you do?")]
+    [InlineData("needsHumanReview", "HTTP 403", "What did you do?")]
+    [InlineData("skillEvidence", "tenant isolation", "What did you do?")]
+    public async Task Invalid_criteria_and_verification_questions_are_never_saved(string kind, string criterionQuote, string verificationQuestion)
+    {
+        var model = new ScenarioModel(JsonSerializer.SerializeToElement(new { observations = new[] {
+            new { kind, note = "A check", evidenceQuote = "HTTP 403", criterionQuote, verificationQuestion }
+        } }));
+        var service = new InternalInterviewAiService(model);
+        var error = await Assert.ThrowsAsync<InternalInterviewException>(() => service.ReviewAnswerAsync(Question, Answer, "Verify tenant isolation", default));
+        Assert.Equal(502, error.StatusCode);
+    }
+
+    [Fact]
+    public async Task No_assumed_rubric_no_foreign_main_question_and_no_partial_answer()
+    {
+        var model = new ScenarioModel(JsonSerializer.SerializeToElement(new { observations = new[] {
+            new { kind = "skillEvidence", note = "Checked access.", evidenceQuote = "HTTP 403", criterionQuote = "tenant isolation" }
+        } }));
+        await Assert.ThrowsAsync<InternalInterviewException>(() => new InternalInterviewAiService(model).ReviewAnswerAsync(Question, Answer, "", default));
+        var fake = new ForbiddenModel();
+        var service = new InternalInterviewAiService(fake);
+        var followUp = new InternalInterviewEvent { Id = 5, InterviewId = 7, Kind = "question", QuestionEventId = 4, Text = "How?" };
+        var answer = new InternalInterviewEvent { Id = 6, InterviewId = 7, Kind = "answer", QuestionEventId = 5, Text = "We checked HTTP 403." };
+        var foreign = new InternalInterviewEvent { Id = 4, InterviewId = 8, Kind = "question", Text = "Other interview" };
+        await Assert.ThrowsAsync<InternalInterviewException>(() => service.ReviewAnswerAsync(followUp, answer, "", default, foreign));
+        answer.Text = new string('ह', 5000);
+        var error = await Assert.ThrowsAsync<InternalInterviewException>(() => service.ReviewAnswerAsync(followUp, answer, "", default));
+        Assert.Equal(422, error.StatusCode);
+        Assert.Equal(0, fake.Calls);
+    }
+
+    private sealed class ScenarioModel(JsonElement reply) : IInternalInterviewLanguageModel
+    {
+        public string Prompt = "";
+        public Task<JsonElement> GenerateAsync(string prompt, string instruction, CancellationToken ct)
+        { Prompt = prompt; return Task.FromResult(reply); }
     }
 
     private sealed class ReviewModel : IInternalInterviewLanguageModel

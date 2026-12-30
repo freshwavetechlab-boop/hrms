@@ -8,7 +8,7 @@ using static Payroll.API.Services.InternalInterviewPolicy;
 namespace Payroll.API.Repositories;
 
 public sealed record StudioPlan(InternalInterviewConfiguration? Configuration, List<InterviewQuestion> Questions, string Version);
-public sealed record StudioSave(string Version, string Mode, int AnswerSeconds, int FollowUpLimit, List<InterviewQuestion> Questions);
+public sealed record StudioSave(string Version, string Mode, int AnswerSeconds, int FollowUpLimit, List<InterviewQuestion> Questions, string QuestionFormat = "Open");
 
 public sealed partial class InternalInterviewRepository
 {
@@ -97,10 +97,11 @@ public sealed partial class InternalInterviewRepository
         }
         var config = new InternalInterviewConfiguration
         {
-            Mode = draft.Mode, Language = questions[0].Language, Difficulty = questions[0].Difficulty,
+            Mode = draft.Mode, Language = questions[0].Language, Difficulty = questions[0].Difficulty, QuestionFormat = draft.QuestionFormat,
             AnswerSeconds = draft.AnswerSeconds, MaxQuestions = questions.Count, FollowUpLimit = draft.FollowUpLimit,
             TranscriptionEnabled = true, RecordingEnabled = false
         };
+        ValidateQuestionFormat(config, questions);
         return config;
     }
 
@@ -118,7 +119,7 @@ public sealed partial class InternalInterviewRepository
             var same = previous.Questions.FirstOrDefault(q => (question.Id == 0 || q.Id == question.Id)
                 && q.Skill == question.Skill && q.Language == question.Language && q.Difficulty == question.Difficulty
                 && q.Question == question.Question && q.EvaluationCriteria == question.EvaluationCriteria
-                && q.FollowUpInstructions == question.FollowUpInstructions);
+                && q.FollowUpInstructions == question.FollowUpInstructions && q.ChoicesJson == question.ChoicesJson);
             if (same != null && (question.Id != 0 || !draft.Questions.Any(other => other.Id == same.Id)))
                 question.Id = same.Id;
             else await PersistQuestionAsync(db, question, user, tx);

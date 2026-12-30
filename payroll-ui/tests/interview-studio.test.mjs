@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { interviewLevels, issueAt, roomConfiguration, roomQuestionSeeds, scenario, seedQuestions, usablePlan } from '../src/services/interviewStudioDraft.ts'
+import { belongsToJob, interviewLevels, issueAt, roomConfiguration, roomQuestionSeeds, scenario, seedQuestions, usablePlan } from '../src/services/interviewStudioDraft.ts'
 
 const job = {
   title: 'QA Engineer', experience: '3 years', profile: 'QA', description: 'Verify invoice reconciliation',
@@ -9,6 +9,19 @@ const job = {
   criteria: [{ code: 'requiredSkills', weight: 55 }, { code: 'certifications', weight: 15 }],
 }
 const seed = (data = job, language = 'en') => seedQuestions(data, 10, 50, language, 'Intermediate')
+test('switching from software testing to MBA Sales uses only this job and client', () => {
+  const qa = seed()
+  const sales = { ...job, title: 'MBA Sales Executive', skills: [], education: ['MBA'], certifications: [],
+    responsibilities: [], description: '', profile: 'Sales' }
+  const next = roomQuestionSeeds(sales, 10, 51, 'en', 'Intermediate', 8)
+  assert.equal(qa.some(q => belongsToJob(q, 10, 51)), false)
+  assert.equal(next.some(q => belongsToJob(q, 12, 51)), false)
+  assert.ok(next.every((q, i) => belongsToJob(q, 10, 51) && !issueAt(next, i)))
+  assert.ok(next.some(q => q.question.includes('price')))
+  assert.doesNotMatch(JSON.stringify(next), /SQL|Selenium|database|integration test|QA Engineer/i)
+  assert.doesNotMatch(scenario(sales, 'Sales automation', 'en', 0, 0).question, /CI|flaky|test case/i)
+  assert.match(scenario(job, 'Automation', 'en', 0, 0).question, /CI/)
+})
 test('human mode saves only the language and safe defaults even after editing AI options', () => {
   const fields = { mode: 'Human', language: 'hi', difficulty: 'Expert', maxQuestions: 25, followUpLimit: 3, answerSeconds: 30,
     questionIds: [11], recordingEnabled: true, transcriptionEnabled: true }

@@ -125,8 +125,8 @@ public partial class PayRunRepository
         if (!result.Complete) return result;
         try
         {
-            pfPeriod = ApplyPfPreviewAttendance(result, pfPeriod, divisor!.Value, request.PayableDays!.Value, request.PfPayableDaysBeforeChange);
             pfPeriod = BindRuntimePfMappings(components, structure, pfPeriod, personalJson);
+            pfPeriod = ApplyPfPreviewAttendance(result, pfPeriod, divisor!.Value, request.PayableDays!.Value, request.PfPayableDaysBeforeChange);
             if (request.SalaryProfiles is { } profiles)
             {
                 var employee = new PayRunSourceEmployee

@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import vm from 'node:vm'
 import ts from 'typescript'
+import { playbackCue, readLipCues } from '../src/services/interviewMotion.ts'
 
 const source = readFileSync(new URL('../src/services/frevMeetMedia.ts', import.meta.url), 'utf8')
 const peer = slot => ({ slot, name: 'Guest ' + slot, muted: false, hand: false })
@@ -36,7 +37,7 @@ function load(overrides = {}) {
     connect(output) { this.output = output }
     disconnect() {}
   }
-  const context = vm.createContext({ exports: {}, AudioContext, AudioWorkletNode, require: () => ({ RelayVideo }), ...overrides })
+  const context = vm.createContext({ exports: {}, AudioContext, AudioWorkletNode, require: () => ({ RelayVideo, playbackCue, readLipCues }), ...overrides })
   vm.runInContext(ts.transpileModule(source, {
     compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
   }).outputText, context)
@@ -129,8 +130,14 @@ test('only the speaking slot lights up and silence, departure and reconnect clea
   assert.equal(timers.size, 0)
 })
 
-test('AI playback uses the meeting speaker and stops immediately on panel takeover', async () => {
+for (const animated of [false, true]) test('decoded AI playback stops on takeover, with motion ' + animated, async () => {
   const speaker = createSpeaker()
+  const levels = []
+  const analyser = {
+    connect: dest => assert.equal(dest, speaker),
+    getFloatTimeDomainData: samples => samples.fill(.1),
+    disconnect() { this.released = true },
+  }
   let started = 0, stopped = 0, released = 0, onStart
   const ready = new Promise(resolve => { onStart = resolve })
   class AudioContext {
@@ -141,20 +148,27 @@ test('AI playback uses the meeting speaker and stops immediately on panel takeov
     async resume() {}
     async close() {}
     async decodeAudioData() { return {} }
+    sampleRate = 48000
+    createAnalyser() { return analyser }
     createBufferSource() {
       return {
-        connect: dest => assert.equal(dest, speaker),
+        connect(dest) { assert.equal(dest, animated ? analyser : speaker); return dest },
         start() { started++; onStart() },
         stop() { stopped++ }, disconnect() { released++ },
       }
     }
   }
-  const { FrevMeetMedia } = load({ AudioContext })
+  let queued = false
+  const { FrevMeetMedia } = load({ AudioContext,
+    requestAnimationFrame() { queued = true; return 12 },
+    cancelAnimationFrame(id) { assert.equal(id, 12); queued = false },
+  })
   const media = new FrevMeetMedia(1, { send: assert.fail, blocked() {}, error: assert.fail }, {})
   await media.init()
   const abort = new AbortController()
-  const play = media.playQuestion(new Blob(['test']), abort.signal)
+  const play = media.playQuestion(new Blob(['test']), abort.signal, 1, animated ? level => levels.push(level) : undefined)
   await ready
+  assert.equal(queued, animated)
   media.setSpeakerMuted(true)
   assert.equal(speaker.gain.value, 0)
   media.setSpeakerMuted(false)
@@ -163,6 +177,12 @@ test('AI playback uses the meeting speaker and stops immediately on panel takeov
   await play
   await media.playQuestion(new Blob(['late']), abort.signal)
   assert.deepEqual([started, stopped, released], [1, 1, 1])
+  assert.equal(queued, false)
+  if (animated) {
+    assert.ok(levels[0] > .8)
+    assert.equal(levels.at(-1), 0)
+    assert.equal(analyser.released, true)
+  }
   media.close()
 })
 test('FrevMeet only accepts bounded rosters with unique slots and typed status', () => {

@@ -3,9 +3,11 @@ import { Alert, Button, Empty, Input, InputNumber, Modal, Select, Spin, Tag } fr
 import { ArrowDownOutlined, ArrowUpOutlined, CheckOutlined, DeleteOutlined, EditOutlined, EyeOutlined, PlusOutlined, RedoOutlined, RobotOutlined, SaveOutlined, UndoOutlined } from '@ant-design/icons'
 import { WorkspaceIcon } from '../../theme/WorkspaceTheme'
 import { useWindowsMode } from '../../theme/workspaceMode'
-import type { InterviewQuestion } from '../../types/internalInterviews'
+import type { InterviewQuestion, QuestionFormat } from '../../types/internalInterviews'
 import { getStudioBrief, getStudioPlan, saveStudioPlan, suggestStudioQuestion } from '../../services/internalInterviewService'
-import { interviewLevels, issueAt, scenario, seedQuestions, usablePlan, type StudioBrief } from '../../services/interviewStudioDraft'
+import { belongsToJob, clearedQuestion, formatIssue, interviewLevels, issueAt, nextQuestionType, questionFormats, scenario,
+  seedQuestions, suggestedQuestion, usablePlan, type ScopedStudioBrief } from '../../services/interviewStudioDraft'
+import { InterviewChoicePreview, InterviewQuestionChoices, InterviewQuestionType } from '../InterviewQuestionChoices'
 import RecruitmentQEditorDrawer from './RecruitmentQEditorDrawer'
 import './InterviewStudio.css'
 
@@ -16,8 +18,8 @@ type Props = {
   onClose: () => void
 }
 type Notice = { type: 'success' | 'warning' | 'error'; text: string }
-type Settings = { mode: 'AI' | 'Hybrid'; answerSeconds: number; followUpLimit: number; language: string; difficulty: string }
-const defaults: Settings = { mode: 'Hybrid', language: 'en', answerSeconds: 120, followUpLimit: 1, difficulty: 'Intermediate' }
+type Settings = { mode: 'AI' | 'Hybrid'; answerSeconds: number; followUpLimit: number; language: string; difficulty: string; questionFormat: QuestionFormat }
+const defaults: Settings = { mode: 'Hybrid', language: 'en', answerSeconds: 120, followUpLimit: 1, difficulty: 'Intermediate', questionFormat: 'Open' }
 
 export default function InterviewStudio({ jobs, clientId, initialPositionId, onClose, onPendingChange }: Props) {
   const windows = useWindowsMode()
@@ -25,7 +27,7 @@ export default function InterviewStudio({ jobs, clientId, initialPositionId, onC
   const [selection, setSelection] = useState<number>()
   const positionId = selection ?? jobs.find(j => j.value === initialPositionId)?.value ?? (jobs.length === 1 ? jobs[0].value : undefined)
   const [reload, setReload] = useState(0)
-  const [job, setJob] = useState<StudioBrief>()
+  const [job, setJob] = useState<ScopedStudioBrief>()
   const [version, setVersion] = useState('new')
   const [questions, setQuestions] = useState<InterviewQuestion[]>([])
   const [settings, setSettings] = useState(defaults)
@@ -33,7 +35,9 @@ export default function InterviewStudio({ jobs, clientId, initialPositionId, onC
   const [preview, setPreview] = useState(false)
   const [notice, setNotice] = useState<Notice>()
   const [dirty, setDirty] = useState(false)
-  const [loading, setLoading] = useState(false)
+  const [loading, setLoading] = useState(!!positionId)
+  const scope = [clientId, positionId].join(':')
+  const [loadedScope, setLoadedScope] = useState(scope)
   const [saving, setSaving] = useState(false)
   const [generating, setGenerating] = useState(false)
   const [undo, setUndo] = useState<InterviewQuestion>()
@@ -41,33 +45,43 @@ export default function InterviewStudio({ jobs, clientId, initialPositionId, onC
   const batch = useRef<AbortController | null>(null)
   const [drafting, setDrafting] = useState(0)
   const editor = useRef<HTMLDivElement>(null)
+  const previewer = useRef<HTMLElement>(null)
   const selected = useRef<HTMLButtonElement>(null)
+  // Clear the previous role before painting the next selection, including
+  // when the parent supplies a different job while this drawer is open.
+  if (loadedScope !== scope) {
+    setLoadedScope(scope)
+    setLoading(!!positionId); setJob(undefined); setQuestions([]); setNotice(undefined)
+    setPreview(false); setUndo(undefined); setDrafting(0); setDirty(false)
+    setGenerating(false); setSettings(defaults)
+  }
   const current = questions[index]
   const busy = generating || saving
   const firstIssue = questions.findIndex((_, i) => !!issueAt(questions, i))
+  const format = settings.questionFormat
+  const followUpLimit = format === 'MCQ' ? 0 : settings.followUpLimit
 
   function stopDrafting() {
     batch.current?.abort()
     setDrafting(0)
   }
-  // One bounded local inference at a time. Editing, saving or previewing freezes the current draft.
+  // Draft one question at a time. Editing, saving or previewing freezes the current draft.
   async function refineDraft(id: number, seeds: InterviewQuestion[]) {
     const task = new AbortController()
     batch.current = task
     const rows = [...seeds]
     for (const [i, seed] of seeds.entries()) {
       setDrafting(i + 1)
-      const response = await suggestStudioQuestion(id, seed, task.signal)
+      const response = await suggestStudioQuestion(id, seed, task.signal, i, rows.slice(0, i))
       if (task.signal.aborted) return
       if (!response.ok || !response.data) {
-        setNotice({ type: 'warning', text: 'FrevoPilot stopped. Remaining questions use the JD and ATS draft. Edit or regenerate them individually.' })
+        setNotice({ type: 'warning', text: 'FrevoPilot stopped. Complete the remaining questions manually or regenerate them individually.' })
         break
       }
-      const candidate = { ...seed, ...response.data }
-      const next = rows.with(i, candidate)
-      if (next.some((_, n) => issueAt(next, n))) continue
+      const candidate = suggestedQuestion(seed, response.data, rows)
+      if (!candidate) continue
       rows[i] = candidate
-      setQuestions(next)
+      setQuestions([...rows])
     }
     setDrafting(0)
   }
@@ -76,7 +90,6 @@ export default function InterviewStudio({ jobs, clientId, initialPositionId, onC
   useEffect(() => {
     if (!positionId) return
     const request = new AbortController()
-    setLoading(true); setJob(undefined); setQuestions([]); setNotice(undefined); setPreview(false); setUndo(undefined); setDrafting(0)
     void Promise.all([getStudioBrief(positionId, request.signal), getStudioPlan(positionId, request.signal)]).then(([brief, result]) => {
       if (request.signal.aborted) return
       setLoading(false)
@@ -84,9 +97,14 @@ export default function InterviewStudio({ jobs, clientId, initialPositionId, onC
         setNotice({ type: 'error', text: brief.error || result.error || 'Job settings unavailable. Please retry.' }); return
       }
       const plan = result.data
+      if (!belongsToJob(brief.data, clientId, positionId) || plan.questions.some(row => !belongsToJob(row, clientId, positionId))) {
+        setNotice({ type: 'error', text: 'These questions do not match the selected job. Reload the job to continue.' })
+        return
+      }
       const config = plan.configuration
       const next = config ? { ...defaults, mode: config.mode === 'AI' ? 'AI' as const : 'Hybrid' as const, language: config.language,
-        difficulty: config.difficulty, answerSeconds: config.answerSeconds, followUpLimit: config.followUpLimit } : defaults
+        difficulty: config.difficulty, answerSeconds: config.answerSeconds, followUpLimit: config.followUpLimit,
+        questionFormat: config.questionFormat ?? 'Open' } : defaults
       setJob(brief.data); setSettings(next); setVersion(plan.version); setIndex(0); setDirty(false)
       const rows = config ? plan.questions.map(q => ({ ...q, language: next.language, difficulty: next.difficulty }))
         : seedQuestions(brief.data, clientId, positionId, next.language, next.difficulty)
@@ -99,6 +117,7 @@ export default function InterviewStudio({ jobs, clientId, initialPositionId, onC
 
   useEffect(() => {
     if (editor.current) editor.current.scrollTop = 0
+    if (previewer.current) previewer.current.scrollTop = 0
     selected.current?.scrollIntoView({ block: 'nearest', inline: 'nearest' })
   }, [index, preview])
 
@@ -118,12 +137,12 @@ export default function InterviewStudio({ jobs, clientId, initialPositionId, onC
     changed(); setSettings({ ...settings, ...patch })
     if (patch.difficulty) { setUndo(undefined); setQuestions(questions.map(q => ({ ...q, difficulty: patch.difficulty! }))) }
   }
-  const resetDraft = (language: string) => {
+  const resetDraft = (language: string, questionFormat = format) => {
     if (!job || !positionId) return
     const replace = () => {
-      const rows = seedQuestions(job, clientId, positionId, language, settings.difficulty)
+      const rows = seedQuestions(job, clientId, positionId, language, settings.difficulty, questionFormat)
       setQuestions(rows)
-      select(0); changeSettings({ language })
+      select(0); changeSettings({ language, questionFormat })
       void refineDraft(positionId, rows)
     }
     if (questions.length && (dirty || version !== 'new')) {
@@ -135,7 +154,7 @@ export default function InterviewStudio({ jobs, clientId, initialPositionId, onC
     if (!positionId) return
     changed(); select(questions.length)
     setQuestions([...questions, { id: 0, positionId, clientId, language: settings.language, difficulty: settings.difficulty, skill: '',
-      question: '', evaluationCriteria: '', followUpInstructions: '', isActive: true }])
+      ...clearedQuestion(nextQuestionType(format, questions)), isActive: true }])
   }
   const move = (delta: number) => {
     const rows = [...questions]
@@ -153,36 +172,42 @@ export default function InterviewStudio({ jobs, clientId, initialPositionId, onC
     const request = new AbortController()
     generation.current = request
     setGenerating(true); setNotice(undefined)
-    const result = await suggestStudioQuestion(positionId, current, request.signal)
+    const result = await suggestStudioQuestion(positionId, current, request.signal, index, questions)
     if (request.signal.aborted) return
     setGenerating(false)
     if (!result.ok && ![0, 429, 502, 503, 504].includes(result.status)) {
       setNotice({ type: 'error', text: result.error }); return
     }
     let suggestion = result.data
-    if (!suggestion) {
-      // Offer an alternative even when the local model is offline or out of capacity.
+    if (!suggestion && current.questionType !== 'MCQ') {
       suggestion = Array.from({ length: 4 }, (_, n) => scenario(job, current.skill, settings.language, index, n))
         .find(option => !questions.some(q => q.question === option.question)) ?? null
     }
-    if (!suggestion || questions.some(q => q.question === suggestion?.question)) {
-      setNotice({ type: 'warning', text: 'No distinct suggestion available. Your original question is unchanged.' }); return
+    const next = suggestion && suggestedQuestion(current, suggestion, questions)
+    if (!next) {
+      setNotice({ type: 'warning', text: 'No complete, distinct suggestion available. Your original question is unchanged.' }); return
     }
-    setUndo(current); update(suggestion)
+    setUndo(current); update(next)
     setNotice(result.ok ? { type: 'success', text: 'FrevoPilot suggestion ready. Review the expected answer before saving.' }
       : { type: 'warning', text: 'FrevoPilot could not generate a question. Showing an alternative based on the job. Undo restores your text.' })
   }
 
-  const save = async () => {
-    if (!positionId || busy || !questions.length) return
+  const validate = () => {
     stopDrafting()
     if (firstIssue >= 0) {
       setPreview(false); select(firstIssue)
-      setNotice({ type: 'error', text: `Question ${firstIssue + 1} · ${issueAt(questions, firstIssue)}` }); return
+      setNotice({ type: 'error', text: `Question ${firstIssue + 1} · ${issueAt(questions, firstIssue)}` }); return false
     }
+    const problem = formatIssue(format, questions)
+    if (problem) { setNotice({ type: 'error', text: problem }); return false }
+    return true
+  }
+  const save = async () => {
+    if (!positionId || busy || !questions.length || !job || !belongsToJob(job, clientId, positionId) || questions.some(q => !belongsToJob(q, clientId, positionId))) return
+    if (!validate()) return
     setSaving(true); setNotice(undefined)
     const result = await saveStudioPlan(positionId, { version, questions, mode: settings.mode,
-      answerSeconds: settings.answerSeconds, followUpLimit: settings.followUpLimit })
+      answerSeconds: settings.answerSeconds, followUpLimit, questionFormat: format })
     setSaving(false)
     if (!result.ok || !result.data) { setNotice({ type: 'error', text: result.error || 'Could not save the plan.' }); return }
     setVersion(result.data.version); setQuestions(result.data.questions); setDirty(false); setUndo(undefined)
@@ -190,8 +215,7 @@ export default function InterviewStudio({ jobs, clientId, initialPositionId, onC
   }
 
   const startPreview = () => {
-    stopDrafting()
-    if (firstIssue >= 0) { select(firstIssue); setNotice({ type: 'error', text: issueAt(questions, firstIssue) }); return }
+    if (!validate()) return
     select(0); setPreview(true); setNotice(undefined)
   }
   const minutes = Math.ceil(questions.length * settings.answerSeconds / 60)
@@ -218,25 +242,28 @@ export default function InterviewStudio({ jobs, clientId, initialPositionId, onC
         {job && <>
           <label>Interviewer<Select aria-label="Interviewer" disabled={busy} value={settings.mode} onChange={mode => changeSettings({ mode })}
             options={[{ label: 'Hybrid', value: 'Hybrid' }, { label: 'FrevoPilot (AI)', value: 'AI' }]} /></label>
-          <label>Language<Select aria-label="Interview language" disabled={busy} value={settings.language} onChange={resetDraft}
+          <label>Question format<Select aria-label="Question format" disabled={busy} value={format}
+            onChange={value => resetDraft(settings.language, value)} options={questionFormats} /></label>
+          <label>Language<Select aria-label="Interview language" disabled={busy} value={settings.language} onChange={language => resetDraft(language)}
             options={[{ value: 'en', label: 'English' }, { value: 'hi', label: 'Hindi' }]} /></label>
           <label>Difficulty<Select aria-label="Difficulty" disabled={busy} value={settings.difficulty} onChange={difficulty => changeSettings({ difficulty })}
             options={interviewLevels.map(value => ({ value }))} /></label>
           <label>Seconds / answer<InputNumber disabled={busy} precision={0} min={15} max={900} value={settings.answerSeconds}
             onChange={n => changeSettings({ answerSeconds: n ?? 120 })} /></label>
-          <label>Follow-ups<InputNumber disabled={busy} precision={0} min={0} max={3} value={settings.followUpLimit}
+          <label title="Only open-ended questions can have follow-ups">Follow-ups<InputNumber disabled={busy || format === 'MCQ'} precision={0} min={0} max={3} value={followUpLimit}
             onChange={n => changeSettings({ followUpLimit: n ?? 1 })} /></label>
         </>}
       </div>}
-      {notice && <Alert type={notice.type} showIcon message={notice.text} action={!job && <Button onClick={() => setReload(n => n + 1)}>Retry</Button>} />}
+      {notice && <Alert type={notice.type} showIcon message={notice.text} action={!job && <Button onClick={() => { setLoading(true); setNotice(undefined); setReload(n => n + 1) }}>Retry</Button>} />}
       {loading ? <Spin tip="Reading job and ATS requirements"><div style={{ height: 140 }} /></Spin> :
         !positionId ? <Empty description={jobs.length ? 'Select a job to draft questions from its description and ATS profile.' : 'No jobs available yet for this client.'} /> :
-        job && (preview && current ? <section className="studio-preview" aria-label="Candidate preview">
+        job && (preview && current ? <section className="studio-preview" aria-label="Candidate preview" ref={previewer}>
           <span className="studio-avatar"><WorkspaceIcon icon="pilot"><RobotOutlined /></WorkspaceIcon></span>
           <strong>{job.title}</strong>
           <span>{number} · {settings.answerSeconds} seconds</span>
           <progress value={index + 1} max={questions.length} />
           <h2 aria-live="polite">{current.question}</h2>
+          {current.questionType === 'MCQ' && <InterviewChoicePreview key={index} options={current.options!} />}
           <div className="studio-actions">
             <Button disabled={!index} onClick={() => select(index - 1)}>Previous</Button>
             <Button type="primary" onClick={() => index + 1 < questions.length ? select(index + 1) : setPreview(false)}>
@@ -245,7 +272,7 @@ export default function InterviewStudio({ jobs, clientId, initialPositionId, onC
           <small>Preview only · No invitation, recording or live room</small>
         </section> : <>
           <div className="studio-source">
-            <span><b>{job.profile}</b> · {job.skills.filter(s => s.required).length} required skills {job.experience && ` · ${job.experience}`}</span>
+            <span><b>{job.title}</b> · {job.profile} · Required skills {job.skills.filter(s => s.required).length}{job.experience && ` · ${job.experience}`}</span>
             {drafting > 0 && windows ? <div className="studio-ai-progress">
               <Spin aria-hidden="true" />
               <span role="status">FrevoPilot · Question {drafting} of {questions.length}</span>
@@ -259,7 +286,7 @@ export default function InterviewStudio({ jobs, clientId, initialPositionId, onC
               <nav aria-label="Interview questions">
                 {questions.map((q, i) => <button key={i} type="button" disabled={busy} ref={i === index ? selected : null}
                   aria-current={i === index ? 'step' : undefined} onClick={() => select(i)}>
-                  <b>{i + 1}</b><span><strong>{q.skill || 'New question'}</strong><small>{q.question || 'Write your own question'}</small></span>
+                  <b>{i + 1}</b><span><strong>{q.questionType === 'MCQ' ? 'MCQ' : 'Open'} · {q.skill || 'New question'}</strong><small>{q.question || 'Write your own question'}</small></span>
                   {issueAt(questions, i) && <em title={issueAt(questions, i)}>!</em>}
                 </button>)}
               </nav>
@@ -271,21 +298,25 @@ export default function InterviewStudio({ jobs, clientId, initialPositionId, onC
                   <b>{number}</b>
                   <div className="studio-actions">
                     <Button loading={generating} disabled={busy || !current.skill.trim()} icon={<RedoOutlined />} onClick={regenerate}>Regenerate</Button>
-                    <Button disabled={busy} onClick={() => { setUndo(current); update({ question: '', evaluationCriteria: '', followUpInstructions: '' }) }}>Clear</Button>
-                    {undo && <Button disabled={busy} icon={<UndoOutlined />} onClick={() => { update(undo); setUndo(undefined) }}>Undo</Button>}
+                    <Button disabled={busy} onClick={() => { setUndo(current); update(clearedQuestion(current.questionType)) }}>Clear</Button>
+                    {undo && <Button disabled={busy} icon={<UndoOutlined />} onClick={() => { changed(); setQuestions(questions.with(index, undo)); setUndo(undefined) }}>Undo</Button>}
                     <Button aria-label="Move question up" disabled={busy || !index} icon={<ArrowUpOutlined />} onClick={() => move(-1)} />
                     <Button aria-label="Move question down" disabled={busy || index === questions.length - 1} icon={<ArrowDownOutlined />} onClick={() => move(1)} />
                     <Button disabled={busy} danger icon={<DeleteOutlined />} title="Remove from this plan only" onClick={remove}>Remove</Button>
                   </div>
                 </div>
-                <label>Skill or topic<Input disabled={busy} maxLength={120} value={current.skill} placeholder="Enter a skill to generate a question"
-                  onChange={e => update({ skill: e.target.value })} /></label>
+                <div className="studio-topic">
+                  <label>Skill or topic<Input disabled={busy} maxLength={120} value={current.skill} placeholder="Enter a skill to generate a question"
+                    onChange={e => update({ skill: e.target.value })} /></label>
+                  {format === 'Mixed' && <InterviewQuestionType disabled={busy} question={current} onChange={patch => { setUndo(current); update(patch) }} />}
+                </div>
                 <label>Question<Input.TextArea disabled={busy} autoSize={{ minRows: 2, maxRows: 7 }} maxLength={2000}
                   value={current.question} onChange={e => update({ question: e.target.value })} /></label>
+                {current.questionType === 'MCQ' && <InterviewQuestionChoices disabled={busy} question={current} onChange={update} />}
                 <label>Expected answer · reviewer only<Input.TextArea disabled={busy} maxLength={3000} autoSize={{ minRows: 3, maxRows: 9 }}
                   value={current.evaluationCriteria} onChange={e => update({ evaluationCriteria: e.target.value })} /></label>
-                <label>Approved follow-ups · up to 3, one per line<Input.TextArea disabled={busy} maxLength={1500} autoSize={{ minRows: 2, maxRows: 6 }}
-                  value={current.followUpInstructions} onChange={e => update({ followUpInstructions: e.target.value })} /></label>
+                {current.questionType !== 'MCQ' && <label>Approved follow-ups · up to 3, one per line<Input.TextArea disabled={busy} maxLength={1500} autoSize={{ minRows: 2, maxRows: 6 }}
+                  value={current.followUpInstructions} onChange={e => update({ followUpInstructions: e.target.value })} /></label>}
                 <div className="studio-actions">
                   {index + 1 < questions.length && <Button disabled={busy || !!issueAt(questions, index)} icon={<CheckOutlined />} onClick={() => select(index + 1)}>Next question</Button>}
                 </div>

@@ -15,6 +15,20 @@ function fixture(send = async () => {}) {
   const options = { key: 'fingerprint', storage, send, now: () => now, uuid: () => id, onStatus: m => { message = m } }
   return { queue: new InterviewEventBuffer(options), options, values, advance: ms => { now += ms }, message: () => message }
 }
+test('a late optional framing status after a human handoff does not disable future device reports', async () => {
+  const sent = []
+  const f = fixture(async e => {
+    sent.push(e.kind)
+    if (e.kind === 'frame-check-off') throw { status: 403 }
+  })
+  f.queue.enqueue('frame-check-off')
+  f.queue.enqueue('camera-off')
+  await f.queue.flush()
+  f.advance(1000)
+  await f.queue.flush()
+  assert.deepEqual(sent, ['frame-check-off', 'camera-off'])
+  assert.equal(f.message(), '')
+})
 test('normal focus and device events drain silently without a countdown', async () => {
   const sent = []
   const f = fixture(async e => sent.push(e.kind))

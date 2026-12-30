@@ -6,6 +6,23 @@ export type InterviewRecord = {
   history: RecruitmentInterview[]
 }
 
+export const answerReviewFilters = [
+  { value: '', label: 'All answer reviews' },
+  { value: 'verify', label: 'Points to verify' },
+  { value: 'cited', label: 'Criteria cited' },
+  { value: 'pending', label: 'FrevoPilot pending' },
+  { value: 'manual', label: 'Manual review' },
+] as const
+
+export function answerReviewLabel(review: RecruitmentInterview['answerReview']) {
+  if (!review?.answered) return ''
+  const { answered, cited, verify, pending, manual, mcqGraded = 0, mcqCorrect = 0 } = review
+  const remaining = answered - mcqGraded
+  return [mcqGraded && `${mcqCorrect} of ${mcqGraded} graded MCQs correct`,
+    remaining > 0 && `${cited} of ${remaining} ${remaining === 1 ? 'answer' : 'answers'} with cited evidence`,
+    verify && `${verify} to verify`, pending && `${pending} pending`, manual && `${manual} for manual review`].filter(Boolean).join(' · ')
+}
+
 // Preserve page order, but use the latest attempt (or live room) for actions.
 // A person's other jobs and direct meetings must never share a timeline.
 export function groupInterviewRecords(rows: RecruitmentInterview[]): InterviewRecord[] {

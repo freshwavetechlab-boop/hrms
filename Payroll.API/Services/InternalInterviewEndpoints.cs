@@ -36,6 +36,15 @@ public static class InternalInterviewEndpoints
             InternalInterviewPolicy.RequireOpen(fresh.Context, fresh.Session, DateTime.UtcNow);
             return Results.Ok(new { text = InternalInterviewSpeechService.ParseTranscript(result), draft = true, message = "Review/edit this transcript, then submit your answer." });
         });
+        candidate.MapPost("/{id:long}/speech/clarify/{eventId:long}", async (long id, long eventId, InternalInterviewRepository repository,
+            InternalInterviewLinks links, InternalInterviewSpeechService speech, InternalInterviewAiService ai, HttpContext context, CancellationToken ct) =>
+        {
+            var access = await CandidateAccess(id, repository, links, context);
+            var turn = await repository.PendingAiQuestionAsync(access, eventId);
+            var text = await speech.ClarificationAsync(turn, access.Session.Configuration.Language, ai, ct);
+            await repository.PendingAiQuestionAsync(await CandidateAccess(id, repository, links, context), eventId);
+            return Results.Ok(new { text });
+        });
         candidate.MapGet("/{id:long}/speech/question/{eventId:long}", async (long id, long eventId, InternalInterviewRepository repository,
             InternalInterviewLinks links, InternalInterviewSpeechService speech, HttpContext context, CancellationToken ct) =>
         {
@@ -43,9 +52,12 @@ public static class InternalInterviewEndpoints
             speech.RequireEnabled();
             InternalInterviewPolicy.RequireOpen(access.Context, access.Session, DateTime.UtcNow);
             InternalInterviewPolicy.Require(access.Session.Status == "Live" && access.Session.TranscriptionConsent, "A consented live session is required.", 403);
-            var question = await repository.SpokenQuestionAsync(access, eventId);
-            using var content = JsonContent.Create(new { text = question.Text });
-            var bytes = await speech.SendAsync(id, "synthesize", content, access.Session.Configuration.Language, ct);
+            var language = access.Session.Configuration.Language;
+            var clarify = context.Request.Query["clarified"] == "true";
+            var turn = clarify ? await repository.PendingAiQuestionAsync(access, eventId) : await repository.SpokenQuestionAsync(access, eventId);
+            var simpler = clarify ? await speech.ClarificationAsync(turn, language, null, ct) : null;
+            using var content = InternalInterviewSpeechService.SynthesisPrompt(turn, language, simpler);
+            var bytes = await speech.SendAsync(id, "synthesize", content, language, ct);
             return Results.Bytes(bytes, "audio/wav");
         });
         admin.MapGet("/capabilities", (HttpContext context) =>
@@ -80,7 +92,10 @@ public static class InternalInterviewEndpoints
             Results.Ok(await repository.QuestionsAsync(positionId, User(context))));
         admin.MapPost("/questions", async (InterviewQuestion question, InternalInterviewRepository repository, HttpContext context) =>
             Results.Ok(await repository.SaveQuestionAsync(question, User(context))));
-        admin.MapPost("/{id:long}/configuration", async (long id, InternalInterviewConfiguration request, InternalInterviewRepository repository, HttpContext context) =>
+        admin.MapPost("/{id:long}/round-question", async (long id, RoundPrompt input, InternalInterviewRepository repository,
+            InternalInterviewAiService ai, HttpContext context, CancellationToken ct) =>
+            Results.Ok(await ai.DraftRoundQuestionAsync(await repository.RoundBriefAsync(id, User(context)), input, ct)));
+        admin.MapPost("/{id:long}/configuration", async (long id, InterviewRoomRequest request, InternalInterviewRepository repository, HttpContext context) =>
         {
             await repository.ConfigureAsync(id, request, User(context));
             return Results.Ok(Describe(await repository.AccessAsync(id, User(context))));
@@ -214,7 +229,7 @@ public static class InternalInterviewEndpoints
             c.ScheduledStart, c.ScheduledEnd, c.TimeZoneId, s.Status, s.Control, s.Revision, s.StartedAtUtc, s.EndedAtUtc,
             s.ConsentAtUtc, s.RecordingConsent, s.TranscriptionConsent,
             s.MediaState, s.MediaError, s.RetainUntilUtc,
-            configuration = new { s.Configuration.Mode, s.Configuration.Language, s.Configuration.Difficulty, s.Configuration.MaxQuestions,
+            configuration = new { s.Configuration.Mode, s.Configuration.QuestionFormat, s.Configuration.Language, s.Configuration.Difficulty, s.Configuration.MaxQuestions,
                 s.Configuration.AnswerSeconds, s.Configuration.FollowUpLimit, s.Configuration.RecordingEnabled, s.Configuration.TranscriptionEnabled, s.Configuration.RoomTranscriptEnabled },
             noticeVersion = InternalInterviewPolicy.ConsentNoticeVersion,
             questions = access.IsCandidate ? null : s.Questions,

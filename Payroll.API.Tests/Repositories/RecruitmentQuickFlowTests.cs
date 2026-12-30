@@ -132,6 +132,17 @@ public sealed class RecruitmentQuickFlowTests
         Assert.Equal(blocked, RecruitmentTalentRepository.RoundBlock(item).Length > 0);
     }
 
+    [Fact]
+    public void Review_filter_counts_answers_and_allows_overlapping_evidence_and_checks()
+    {
+        var counts = new InterviewReviewCounts { Answered = 3, Cited = 2, Verify = 2, Manual = 1 };
+        Assert.True(RecruitmentTalentRepository.MatchesReview(counts, "cited"));
+        Assert.True(RecruitmentTalentRepository.MatchesReview(counts, "verify"));
+        Assert.True(RecruitmentTalentRepository.MatchesReview(counts, "manual"));
+        Assert.False(RecruitmentTalentRepository.MatchesReview(counts, "pending"));
+        Assert.False(RecruitmentTalentRepository.MatchesReview(counts, "unknown"));
+    }
+
     [LocalInterviewDatabaseFact]
     public async Task Interview_cards_page_by_application_and_keep_only_visible_rounds()
     {
@@ -192,6 +203,45 @@ public sealed class RecruitmentQuickFlowTests
                 (6,0,'Phone','Scheduled',TRUE,4,'2026-01-06'),(7,0,'Phone','Scheduled',TRUE,4,'2026-01-07')
                 """);
             Assert.Equal(4, (await repo.GetInterviewsPageAsync(hr, 4, 1, 5, null, null, default, true)).Total);
+
+            await db.ExecuteAsync("""
+                ALTER TABLE recruitment_interviews ADD COLUMN LocationOrLink VARCHAR(100);
+                UPDATE recruitment_interviews SET Mode='Virtual',LocationOrLink=@Destination WHERE Id IN (1,2);
+                CREATE TABLE recruitment_internal_interview_sessions (InterviewId BIGINT, Status VARCHAR(32), TranscriptionConsent BOOLEAN,
+                    RetainUntilUtc DATETIME(6), MediaState VARCHAR(24));
+                CREATE TABLE recruitment_internal_interview_events (Id BIGINT PRIMARY KEY, InterviewId BIGINT, EventKey VARCHAR(64),
+                    Kind VARCHAR(40), Actor VARCHAR(64), QuestionEventId BIGINT, Text MEDIUMTEXT);
+                INSERT INTO recruitment_internal_interview_sessions VALUES
+                    (1,'Completed',TRUE,UTC_TIMESTAMP()+INTERVAL 1 DAY,'Closed'),
+                    (2,'Completed',FALSE,UTC_TIMESTAMP()+INTERVAL 1 DAY,'Closed');
+                INSERT INTO recruitment_internal_interview_events VALUES
+                    (11,1,'q1','question','ai-assistant',NULL,'Describe a renewal campaign.'),
+                    (12,1,'a1','answer','candidate',11,'I measured renewals weekly.'),
+                    (13,1,'review:12:failed:0','ai-error','ai-assistant',11,'Recovered'),
+                    (14,1,'review:12','ai-review','ai-assistant',11,
+                        '[{"answerEventId":12,"questionEventId":11,"kind":"skillEvidence","evidenceQuote":"measured renewals","criterionQuote":"renewals"},
+                          {"answerEventId":12,"questionEventId":11,"kind":"needsHumanReview","evidenceQuote":"weekly"}]'),
+                    (15,1,'q2','question','panel:7',NULL,'When did it start?'),
+                    (16,1,'a2','answer','candidate',15,'Last month.'),
+                    (17,1,'q3','question','panel:7',NULL,'Is there a baseline?'),
+                    (18,1,'a3','answer','candidate',17,'None.'),
+                    (19,1,'review:18','ai-review','ai-assistant',17,
+                        '[{"answerEventId":18,"questionEventId":17,"kind":"skillEvidence","evidenceQuote":"invented","criterionQuote":"baseline"}]'),
+                    (20,1,'other','blur','candidate',NULL,''),
+                    (21,2,'q','question','panel:8',NULL,'Example?'),(22,2,'a','answer','candidate',21,'Private');
+                """, new { Destination = InternalInterviewPolicy.InternalDestination });
+            var review = await repo.GetInterviewsPageAsync(hr, 4, 1, 1, null, null, default, true, "verify");
+            Assert.Equal(1, review.Total);
+            Assert.Equal(new long[] { 3, 1 }, review.Rows.Select(r => r.Id));
+            var count = Assert.IsType<InterviewReviewCounts>(review.Rows.Single(row => row.Id == 1).AnswerReview);
+            Assert.Equal((3, 1, 1, 1, 1), (count.Answered, count.Cited, count.Verify, count.Pending, count.Manual));
+            Assert.Equal(1, (await repo.GetInterviewsPageAsync(hr, 4, 1, 1, null, null, default, true, "pending")).Total);
+            Assert.Equal(1, (await repo.GetInterviewsPageAsync(panel, 4, 1, 1, null, null, default, true, "cited")).Total);
+            await db.ExecuteAsync("UPDATE recruitment_interviews SET DecisionApproverUserId=8 WHERE Id=1");
+            var other = new AuthUser { Id = 8, IsActive = true, ClientId = 4, Permissions = ["recruitment.interview.panel"] };
+            Assert.Empty((await repo.GetInterviewsPageAsync(other, 4, 1, 5, null, null, default, true, "cited")).Rows);
+            await db.ExecuteAsync("UPDATE recruitment_internal_interview_sessions SET MediaState='Purged' WHERE InterviewId=1");
+            Assert.Empty((await repo.GetInterviewsPageAsync(hr, 4, 1, 5, null, null, default, true, "verify")).Rows);
         }
         finally { await db.ExecuteAsync("DROP DATABASE " + config.Database); }
     }

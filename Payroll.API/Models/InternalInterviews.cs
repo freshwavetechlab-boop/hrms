@@ -35,8 +35,9 @@ public sealed class InternalInterviewOptions
     public long MaxRecordingBytes { get; set; } = 512L * 1024 * 1024;
 }
 
-public sealed class InternalInterviewConfiguration
+public class InternalInterviewConfiguration
 {
+    public string QuestionFormat { get; set; } = "Open";
     public string Mode { get; set; } = "Human";
     public string Language { get; set; } = "en";
     public string Difficulty { get; set; } = "Intermediate";
@@ -49,8 +50,32 @@ public sealed class InternalInterviewConfiguration
     public List<long> QuestionIds { get; set; } = [];
 }
 
+// Request only. ConfigurationJson must never retain personal questions after evidence purging.
+public sealed class InterviewRoomRequest : InternalInterviewConfiguration
+{
+    public List<InterviewQuestion>? RoundQuestions { get; set; }
+}
+
 public sealed class InterviewQuestion
 {
+    public string QuestionType { get; set; } = "Open";
+    public string[] Options { get; set; } = [];
+    public int? CorrectOptionIndex { get; set; }
+    // One optional, bounded answer key per bank row. Room snapshots store the typed fields above.
+    private sealed record ChoiceSet(string[] Options, int CorrectOptionIndex);
+    [System.Text.Json.Serialization.JsonIgnore]
+    public string? ChoicesJson
+    {
+        get => QuestionType == "MCQ" && CorrectOptionIndex is int index
+            ? JsonSerializer.Serialize(new ChoiceSet(Options, index), InternalInterviewSession.Json) : null;
+        set
+        {
+            var choices = value is null ? null : JsonSerializer.Deserialize<ChoiceSet>(value, InternalInterviewSession.Json);
+            QuestionType = choices is null ? "Open" : "MCQ";
+            Options = choices?.Options ?? [];
+            CorrectOptionIndex = choices?.CorrectOptionIndex;
+        }
+    }
     public long Id { get; set; }
     public int ClientId { get; set; }
     public long PositionId { get; set; }
@@ -60,6 +85,12 @@ public sealed class InterviewQuestion
     public string Question { get; set; } = "";
     public string EvaluationCriteria { get; set; } = "";
     public string FollowUpInstructions { get; set; } = "";
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public string? RoundVersion { get; set; }
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public string? Approach { get; set; }
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public string? EvidenceSource { get; set; }
     public bool IsActive { get; set; } = true;
 }
 
@@ -132,6 +163,11 @@ public sealed class InternalInterviewRecording
 
 public sealed class InternalInterviewEvent
 {
+    // Delivered prompt data only. Neither answer keys nor the future bank belong on the event stream.
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public string? QuestionType { get; set; }
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public string[]? Options { get; set; }
     public long Id { get; set; }
     public long InterviewId { get; set; }
     public string EventKey { get; set; } = "";

@@ -3,6 +3,7 @@ import type { InterviewSessionClient } from '../services/internalInterviewServic
 import type { InternalInterviewEvent, InternalInterviewView } from '../types/internalInterviews'
 import type { CaptureState, VideoSource } from '../shared/RelayVideo'
 import { guidedActivity, timeLeft, watchInterviewSwitches } from '../services/frevMeetGuide'
+import { startFrameCheck, type FrameState } from '../services/interviewFrameCheck'
 import { WorkspaceIcon } from '../theme/WorkspaceTheme'
 import MeetingPrompt from './MeetingPrompt'
 import TapIcon from './TapIcon'
@@ -24,6 +25,32 @@ type Props = GuidedInterview & {
   blocked: boolean
   prepare: () => Promise<string>
   onEvent: (kind: string) => void
+  ownCamera: () => HTMLCanvasElement | undefined
+}
+
+function FrameConsent({ enabled, change }: { enabled: boolean; change: (value: boolean) => void }) {
+  return <label className="fg-frame-consent">
+    <input type="checkbox" checked={enabled} onChange={e => change(e.target.checked)} />
+    <span><strong>Check my camera framing during AI questions (optional)</strong>
+      Your device estimates face count. The panel gets status changes for prolonged gaps, multiple faces, recovery, pauses or errors.
+      This check sends no images and does not identify you or track your eyes. Lighting can affect results. You can stop anytime without affecting your answers.
+    </span>
+  </label>
+}
+
+const frameStatus: Record<FrameState, string> = {
+  loading: 'Starting', checking: 'On', paused: 'Paused', unavailable: 'Unavailable',
+  empty: 'No face detected', multiple: 'Several faces detected',
+}
+
+function ActiveFraming({ ownCamera, onEvent, stop }: Pick<Props, 'ownCamera' | 'onEvent'> & { stop: () => void }) {
+  const [status, setStatus] = useState<FrameState>('loading')
+  useEffect(() => startFrameCheck(ownCamera, onEvent, setStatus, () =>
+    new Worker(new URL('../services/interviewFrame.worker.ts', import.meta.url), { type: 'module' })),
+  [ownCamera, onEvent])
+  return <button type="button" className="fg-frame" onClick={stop}>
+    <span role="status">Framing · {frameStatus[status]}</span> · {status === 'unavailable' ? 'Dismiss' : 'Stop'}
+  </button>
 }
 
 export default function FrevMeetGuide(props: Props) {
@@ -37,6 +64,8 @@ export default function FrevMeetGuide(props: Props) {
   const [pending, setPending] = useState(false)
   const [error, setError] = useState('')
   const [deferred, setDeferred] = useState(false)
+  const [framing, setFraming] = useState(false)
+  const [preferences, setPreferences] = useState(false)
   const lock = useRef(false)
   const activity = useMemo(() => guidedActivity(props.events), [props.events])
   const { warnings, warningText, screen, camera, focus, lastChange } = activity
@@ -53,6 +82,13 @@ export default function FrevMeetGuide(props: Props) {
     (extend || (remaining.seconds <= 120 && dismissedEnd !== end))
   const warning = candidate && warnings > seen && !blocked && !requested
   const prompt = candidate && connected && !blocked && !warning && (requested || (active && !deferred && !ready))
+  const canCheck = candidate && view.isCandidate && view.status === 'Live' && !!view.consentAtUtc
+    && view.configuration.mode !== 'Human' && (requested || active)
+  const phase = props.events.findLast(e => ['question', 'questions-finished', 'session-ai', 'session-human'].includes(e.kind))
+  const checkNow = canCheck && reporting && ready && !warning && phase?.kind === 'question'
+    && (!remaining || remaining.seconds > 0)
+  if (!canCheck && framing) setFraming(false)
+  if ((!canCheck || prompt || warning) && preferences) setPreferences(false)
   const resize = !!lastChange && now - Date.parse(lastChange.replace(/Z?$/, 'Z')) < 15000
   useEffect(() => {
     const timer = window.setInterval(() => setNow(Date.now()), 1000)
@@ -91,6 +127,7 @@ export default function FrevMeetGuide(props: Props) {
     } finally { lock.current = false; setPending(false) }
   }
   const decline = () => {
+    setFraming(false)
     if (requested) void perform(() => client.questionAccess(view.revision, false, false, false))
     else { setDeferred(true); setError('') }
   }
@@ -122,6 +159,15 @@ export default function FrevMeetGuide(props: Props) {
       {(focus || resize) && <b className="fg-flag">{focus || 'Window resized'}</b>}
     </div>}
     {candidate && active && !ready && !prompt && <button className="fg-launch" onClick={() => setDeferred(false)}>Resume questions · Restore camera & screen</button>}
+    {canCheck && active && !prompt && phase?.kind !== 'questions-finished' && (
+      framing && checkNow ? <ActiveFraming ownCamera={props.ownCamera} onEvent={onEvent} stop={() => setFraming(false)} />
+      : <button type="button" onClick={() => framing ? setFraming(false) : setPreferences(true)}>
+        {framing ? 'Framing paused · Stop' : 'Framing check · Off'}
+      </button>)}
+    {preferences && canCheck && !prompt && !warning && <MeetingPrompt icon="shield" title="Camera framing" close={() => setPreferences(false)}>
+      <FrameConsent enabled={framing} change={setFraming} />
+      <footer><button type="button" className="fm-primary" onClick={() => setPreferences(false)}>Done</button></footer>
+    </MeetingPrompt>}
     {active && (host || candidate) && <b role="status" className={warnings ? 'fg-flag' : ''}>Tab / window warnings {warnings}/3</b>}
     {remaining && (host
       ? <button className={'fg-clock' + (remaining.seconds <= 120 ? ' due' : '')} onClick={() => setExtend(true)}
@@ -156,6 +202,7 @@ export default function FrevMeetGuide(props: Props) {
         <strong data-on={capture.camera === 'active'}>{capture.camera === 'active' ? '✓ Camera on' : 'Enable camera'}</strong>
       </div>
       <p className="fg-policy">Keep this tab visible and the interview window in focus. Switching tabs, leaving the window or minimizing it gives a warning. <b>The fourth switch ends the meeting for everyone.</b> The panel can review focus, window size changes and sharing status.</p>
+      {canCheck && <FrameConsent enabled={framing} change={setFraming} />}
       {alert}
       <footer>
         <button className="fm-action" disabled={disabled} onClick={decline}>{requested ? 'Keep talking' : 'Later'}</button>

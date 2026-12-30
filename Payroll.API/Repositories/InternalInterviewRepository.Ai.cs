@@ -106,7 +106,7 @@ public sealed partial class InternalInterviewRepository
                 }
                 var parent = latest?.QuestionEventId is > 0 ? events.SingleOrDefault(e => e.Id == latest.QuestionEventId && e.Kind == "question") : latest;
                 var bank = parent is null ? null : session.Questions.FirstOrDefault(q => parent.Source == "bank:" + q.Id);
-                if (bank is not null && answer is not null && (section is null || bank.Skill == section))
+                if (bank is { QuestionType: "Open" } && answer is not null && (section is null || bank.Skill == section))
                 {
                     var asked = events.Where(e => e.Kind == "question" && e.QuestionEventId == parent!.Id).ToList();
                     var allowed = ApprovedFollowUps(bank).Where(q => !AlreadyAsked(events, q)).ToArray();
@@ -138,6 +138,7 @@ public sealed partial class InternalInterviewRepository
                     // Fetch the full submitted Q/A set independently of the operational audit cap.
                     // Question/answer counts are already bounded by the session configuration.
                     var evidence = (await db.QueryAsync<InternalInterviewEvent>("SELECT * FROM recruitment_internal_interview_events WHERE InterviewId=@Id AND Kind IN ('question','answer') ORDER BY Id", new { Id = id })).ToArray();
+                    AttachAskedChoices(session.Questions, evidence);
                     var summary = await ai.ReviewInterviewAsync(evidence.Where(e => e.Kind == "question").ToArray(),
                         evidence.Where(e => e.Kind == "answer").ToArray(), ct);
                     await SaveAiEventAsync(db, session, workKey, "ai-summary", Json(summary), null, ct);
@@ -146,9 +147,15 @@ public sealed partial class InternalInterviewRepository
                 var question = events.SingleOrDefault(e => e.Kind == "question" && e.Id == answer.QuestionEventId);
                 if (question is null) return;
                 workQuestion = question.Id; workKey = "review:" + answer.Id;
-                var bankQuestion = question.QuestionEventId is > 0 ? events.Single(e => e.Id == question.QuestionEventId) : question;
-                var criteria = session.Questions.FirstOrDefault(q => bankQuestion.Source == "bank:" + q.Id)?.EvaluationCriteria ?? "Review only the explicit question and answer. No assumed rubric.";
-                var observations = await ai.ReviewAnswerAsync(question, answer, criteria, ct);
+                if (ChoiceQuestion(session.Questions, question) is { } mcq)
+                {
+                    var review = GradeSelection(mcq, question, answer);
+                    await SaveAiEventAsync(db, session, workKey, "ai-review", Json(new[] { review }), question.Id, ct, "answer-key");
+                    return;
+                }
+                var mainQuestion = question.QuestionEventId is > 0 ? events.Single(e => e.Id == question.QuestionEventId) : null;
+                var criteria = session.Questions.FirstOrDefault(q => (mainQuestion ?? question).Source == "bank:" + q.Id)?.EvaluationCriteria ?? "";
+                var observations = await ai.ReviewAnswerAsync(question, answer, criteria, ct, mainQuestion);
                 await SaveAiEventAsync(db, session, workKey, "ai-review", Json(observations), question.Id, ct);
             }
         }
@@ -170,11 +177,11 @@ public sealed partial class InternalInterviewRepository
         .Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries)).ToUpperInvariant();
     internal static bool AlreadyAsked(IEnumerable<InternalInterviewEvent> events, string text) =>
         events.Any(e => e.Kind == "question" && QuestionIdentity(e.Text) == QuestionIdentity(text));
-    internal static string[] ApprovedFollowUps(InterviewQuestion bank) => bank.FollowUpInstructions
+    internal static string[] ApprovedFollowUps(InterviewQuestion bank) => bank.QuestionType == "MCQ" ? [] : bank.FollowUpInstructions
         .Split('\n', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries).DistinctBy(QuestionIdentity).Take(3).ToArray();
 
     private async Task SaveAiEventAsync(MySqlConnector.MySqlConnection db, InternalInterviewSession snapshot, string key, string kind, string text,
-        long? question, CancellationToken ct, string source = "local-ai")
+        long? question, CancellationToken ct, string source = "frevopilot")
     {
         await using var tx = await db.BeginTransactionAsync(ct);
         var session = await LockedAsync(db, tx, snapshot.InterviewId);
