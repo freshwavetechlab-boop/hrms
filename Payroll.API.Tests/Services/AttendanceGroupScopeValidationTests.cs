@@ -94,6 +94,31 @@ DELETE FROM clients WHERE Id IN(97729,97730);
     }
 
     [LocalFact]
+    public async Task Select_all_keeps_hidden_members_and_restores_visibility_on_reactivation()
+    {
+        await using var db = await F.OpenAsync();
+        await db.ExecuteAsync("UPDATE employees SET IsActive=FALSE WHERE Id IN (9772901,9772908)");
+        var active = Employees[1..^1];
+        var (policy, error) = await Repository.SaveAttendanceGroupAsync(Request(ids: active));
+        Assert.Null(error);
+        Assert.Equal(active, policy!.EmployeeIds.Order().ToArray());
+        Assert.Equal(Employees, (await db.QueryAsync<int>(
+            "SELECT employee_id FROM attendance_group_employees WHERE attendance_group_id=977290 ORDER BY employee_id")).ToArray());
+        var (groups, batchError) = await Repository.SaveAttendanceGroupBatchAsync(new()
+        {
+            ClientId = Client, PolicyBatchId = policy.PolicyBatchId, Name = policy.Name, WorkLocationIds = [Client],
+            AttendanceMode = "Monthly", WorkWeek = policy.WorkWeek, AttendanceCycleStartDay = 1, AttendanceCycleEndDay = 31,
+            PayrollReportGenerationDay = 3, IsActive = true, EmployeeIds = active.ToList()
+        });
+        Assert.Null(batchError);
+        var updated = Assert.Single(groups);
+        Assert.Equal(Group, updated.Id);
+        Assert.Equal(active, updated.EmployeeIds.Order().ToArray());
+        await db.ExecuteAsync("UPDATE employees SET IsActive=TRUE WHERE Id IN (9772901,9772908)");
+        Assert.Equal(Employees, Assert.Single(await Repository.GetAttendanceGroupsAsync(Client)).EmployeeIds.Order().ToArray());
+    }
+
+    [LocalFact]
     public async Task All_scope_updates_existing_group_id_and_rules_without_losing_the_previous_roster()
     {
         await using var db = await F.OpenAsync();

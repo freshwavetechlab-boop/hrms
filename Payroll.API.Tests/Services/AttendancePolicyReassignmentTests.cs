@@ -9,6 +9,37 @@ namespace Payroll.API.Tests.Services;
 
 public sealed class AttendancePolicyReassignmentValidationTests
 {
+    [Fact]
+    public void Select_all_covers_inactive_peers_without_moving_other_policies_or_reopening_exits()
+    {
+        var roster = Enumerable.Range(1, 6).Select(id => new LeaveAttendanceRepository.PolicyRosterEmployee
+            { Id = id, IsActive = id <= 2 }).ToList();
+        int[] Save(int[] selected, bool active = true) => LeaveAttendanceRepository.PolicyMembersForSave(
+            roster, selected, active, new HashSet<int> { 3 }, new HashSet<int> { 5 }, new HashSet<int> { 6 });
+
+        Assert.Equal([1, 2, 3, 4], Save([1, 2]));
+        Assert.Equal([1, 3], Save([1]));
+        Assert.Equal([1, 2, 3], Save([1, 2], false));
+        roster[3].IsActive = true;
+        Assert.Equal([1, 2, 4, 3], Save([1, 2, 4]));
+    }
+
+    [Fact]
+    public void Reactivation_recovers_only_a_unique_reviewed_or_client_wide_policy()
+    {
+        var employee = new Employee { Id = 7, ClientId = 42, IsActive = true };
+        EmployeeRepository.ExcelPayrollPolicyCohort Import(int groupId, string ids) =>
+            new() { ClientId = 42, GroupId = groupId, EmployeeIdsJson = ids };
+        Assert.Equal(10, EmployeeRepository.ReturningEmployeePolicy(employee, [], [(10, true)]));
+        Assert.Null(EmployeeRepository.ReturningEmployeePolicy(employee, [], [(10, false)]));
+        Assert.Null(EmployeeRepository.ReturningEmployeePolicy(employee, [], [(10, true), (11, false)]));
+        Assert.Null(EmployeeRepository.ReturningEmployeePolicy(employee, [Import(10, "[8]")], [(10, true)]));
+        Assert.Equal(11, EmployeeRepository.ReturningEmployeePolicy(employee, [Import(11, "[7]")], [(10, true), (11, false)]));
+        Assert.Null(EmployeeRepository.ReturningEmployeePolicy(employee, [Import(10, "[7]"), Import(11, "[7]")], [(10, true), (11, true)]));
+        employee.IsActive = false;
+        Assert.Null(EmployeeRepository.ReturningEmployeePolicy(employee, [Import(10, "[7]")], [(10, true)]));
+    }
+
     [Theory]
     [InlineData("{}", false, null)]
     [InlineData("{\"attendanceCutoffDay\":null}", true, null)]

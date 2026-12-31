@@ -98,16 +98,53 @@ public sealed class HardshipPayrollTests
     [Fact]
     public void EmployeePreviewUsesSavedDailyPostingWhenTotalsMatch()
     {
-        var days=Enumerable.Range(1,30).Select(day=>new HardshipPayrollContext.Day(new(2026,9,day),1)).ToArray();
+        var days=Enumerable.Range(1,30).Select(day=>new DateTime(2026,9,day)).ToArray();
         var siteDays=new Dictionary<int,Dictionary<DateTime,decimal>>
         {
-            [1]=days.Take(5).ToDictionary(day=>day.Date,_=>1m),
-            [2]=days.Skip(15).Take(10).ToDictionary(day=>day.Date,_=>1m)
+            [1]=days.Take(5).ToDictionary(day=>day,_=>1m),
+            [2]=days.Skip(15).Take(10).ToDictionary(day=>day,_=>1m)
         };
-        var context=new HardshipPayrollContext(Rules(),days,siteDays,"E1");
+        var context=new HardshipPayrollContext(Rules(),days[0],days[^1],1,siteDays,"E1");
         var split=context.ForLocation(null,15)!;
         Assert.False(split.Estimated);
         Assert.Equal(5000,split.Weighted(rate=>300*(rate??0)));
+        Assert.Equal(20, Assert.Single(context.ForLocation(2, 10)!.Bands).Rate);
+        Assert.Equal(10, Assert.Single(context.ForLocation(null, 30, projection: true)!.Bands).Rate);
+    }
+
+    [Fact]
+    public void OnlyAnExplicitMonthlySplitCombinesSitesAndTheNextMonthUsesOneLocation()
+    {
+        var rules = Rules();
+        rules.HardshipRates.Add(new("Plains", new(2026, 10, 1), 15));
+        var locations = rules.Locations.ToDictionary(row => row.WorkLocationId,
+            row => new WorkLocation { Id = row.WorkLocationId, ClientId = 42, Name = "Site", State = "Delhi" });
+        PayrollSimulationRequest Month(DateTime start)
+        {
+            var request = Request(rules);
+            request.PayPeriod = start.ToString("yyyy-MM");
+            request.PayrollDays = 31;
+            request.PresentDays = request.PayableDays = 31;
+            request.AmountOverrides["1"] = 54000;
+            request.Hardship = new(rules, start, start.AddDays(30), 1, new Dictionary<int, Dictionary<DateTime, decimal>>(), "E1");
+            return request;
+        }
+
+        var december = Month(new(2026, 12, 1));
+        december.LocationInputs = [new(1, 21, 21), new(2, 10, 10)];
+        var split = PayRunRepository.SimulateManagedTemplate(december, rules, locations, splitSetupJson: "{}");
+        Assert.True(split.Complete, string.Join(" | ", split.Issues.Select(i => i.Message)));
+        Assert.Equal(2, split.MonthlySplit!.Count);
+        Assert.Equal(8970.97m, Assert.Single(split.Lines, l => l.Code == "HARDSHIP_ALLOWANCE").Earned);
+        foreach (var month in new[] { new DateTime(2026, 12, 1), new DateTime(2027, 1, 1) })
+        {
+            var request = Month(month);
+            var result = PayRunRepository.SimulateTemplate(request, interactive: true);
+            Assert.True(result.Complete, string.Join(" | ", result.Issues.Select(i => i.Message)));
+            Assert.Null(result.MonthlySplit);
+            Assert.Equal(15, Assert.Single(result.Lines, l => l.Code == "HARDSHIP_RATE").Monthly);
+            Assert.Equal(8100, Assert.Single(result.Lines, l => l.Code == "HARDSHIP_ALLOWANCE").Earned);
+        }
     }
 
     [Fact]

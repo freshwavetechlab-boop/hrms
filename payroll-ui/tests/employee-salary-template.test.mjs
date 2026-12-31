@@ -108,7 +108,7 @@ function harness(overrides = {}) {
     editorGeneration: { current: 0 }, currentClientFilter: { current: 55 }, clientFilter: 55,
     rosterRef: { current: [] }, editorRosterTemplate: { current: '' }, updatedSalary: undefined,
     dataScope: 'test', currentDataScope: { current: 'test' }, saveInFlight: { current: false },
-    editedCode: false, editKind: 'none', setSavingEmployee() {}, notifyEmployeeMasterSaved() {},
+    savedEmployee: null, editedCode: false, editKind: 'none', setSavingEmployee() {}, notifyEmployeeMasterSaved() {},
     setSavedEmployee: value => { context.savedEmployee = value }, setSaveError: value => { context.saveError = value },
     normalizeEmployeeDetails: row => ({ ...row }), inferSalaryOverrides: () => ({}),
     hasDailyRateComponents: () => false, dailyRateSalary: false,
@@ -131,6 +131,54 @@ function harness(overrides = {}) {
   vm.runInContext(handlerCode, context)
   return { context, calls }
 }
+
+test('Edit 0001 changes only Active through the status endpoint and refreshes eligibility', async () => {
+  for (const active of [true, false]) {
+    const savedEmployee = { ...sample(), isActive: !active }
+    const events = []
+    const h = harness({
+      savedEmployee, employee: { ...savedEmployee, isActive: active }, employeeInfotype: '0001', editKind: 'details',
+      updatedSalary: { ...savedEmployee, annualCtc: 500000 }, changeReason: 'Status review',
+      setEmployeeActiveStatus: async (...args) => { events.push(args); return { ok: true, data: { isActive: active } } },
+      notifyEmployeeMasterSaved: (clientId, change) => events.push([clientId, change.payrollEligibilityChanged]),
+      load: async () => events.push('refresh')
+    })
+    await h.context.saveEmployee()
+    assert.deepEqual(events, [[5225, 55, active, 'Status review'], [55, true], 'refresh'])
+    assert.equal(h.calls.closed, 1)
+    assert.deepEqual(h.calls.saved, [])
+    assert.deepEqual(h.calls.calc, [])
+  }
+})
+
+test('a rejected or unconfirmed activation keeps the edit open and never retries as a master save', async () => {
+  for (const response of [{ ok: false, error: 'Use Rehire' }, { ok: true, data: { isActive: false } }]) {
+    const savedEmployee = { ...sample(), isActive: false }
+    const h = harness({ savedEmployee, employee: { ...savedEmployee, isActive: true }, employeeInfotype: '0001',
+      setEmployeeActiveStatus: async () => response })
+    await h.context.saveEmployee()
+    assert.match(h.context.saveError, /Rehire|not be confirmed/)
+    assert.equal(h.calls.closed, 0)
+    assert.deepEqual(h.calls.saved, [])
+    assert.equal(h.context.saveInFlight.current, false)
+  }
+})
+
+test('activation plus a designation edit submits one guarded master update', async () => {
+  const savedEmployee = { ...sample(), isActive: false, designation: 'Junior' }
+  const calls = []
+  const h = harness({ savedEmployee, employee: { ...savedEmployee, isActive: true, designation: 'Senior' },
+    employeeInfotype: '0001', editKind: 'details',
+    persistEmployee: async (row, code, reason, before) => {
+      calls.push([row.id, row.isActive, row.designation, code, before])
+      return { ok: true, data: { id: row.id } }
+    },
+    notifyEmployeeMasterSaved: (id, detail) => calls.push([id, detail.payrollEligibilityChanged])
+  })
+  await h.context.saveEmployee()
+  assert.deepEqual(calls, [[5225, true, 'Senior', '0001', false], [55, true]])
+  assert.equal(h.calls.closed, 1)
+})
 
 test('opening and saving unassigned, unavailable or foreign-bound employees retains the stored pay and assignment', async () => {
   for (const assignment of ['', '0', 'missing', String(foreign.id)]) {

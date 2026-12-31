@@ -5275,7 +5275,7 @@ app.MapGet("/api/employees/manager-users", async (EmployeeRepository repository,
 .WithName("GetEmployeeManagerUsers")
 .WithOpenApi();
 
-app.MapPost("/api/employees", async (EmployeeRepository repository, Employee employee, HttpContext context, string? infotypeCode, string? changeReason, bool? employeeCodeOnly, string? expectedEmployeeCode, bool? pfCappingOnly, bool? deductionOnly, bool? proRataOnly, bool? birthdayAllowanceIncluded) =>
+app.MapPost("/api/employees", async (EmployeeRepository repository, Employee employee, HttpContext context, string? infotypeCode, string? changeReason, bool? employeeCodeOnly, string? expectedEmployeeCode, bool? pfCappingOnly, bool? deductionOnly, bool? proRataOnly, bool? birthdayAllowanceIncluded, bool? expectedActive) =>
 {
     if (!HasPermission(context, "employees.manage")) return Results.StatusCode(StatusCodes.Status403Forbidden);
     if (!CanAccessClient(context, employee.ClientId)) return Results.StatusCode(StatusCodes.Status403Forbidden);
@@ -5298,7 +5298,7 @@ app.MapPost("/api/employees", async (EmployeeRepository repository, Employee emp
     employee.PaymentJson = string.IsNullOrWhiteSpace(employee.PaymentJson) ? "{}" : employee.PaymentJson;
     try
     {
-        return Results.Ok(await repository.SaveAsync(employee, CurrentUser(context).Email, infotypeCode, changeReason, pfCappingOnly == true, deductionOnly == true, proRataOnly == true, birthdayAllowanceIncluded));
+        return Results.Ok(await repository.SaveAsync(employee, CurrentUser(context).Email, infotypeCode, changeReason, pfCappingOnly == true, deductionOnly == true, proRataOnly == true, birthdayAllowanceIncluded, expectedActive));
     }
     catch (InvalidOperationException exception) { return Results.BadRequest(new { error = exception.Message }); }
 })
@@ -5390,7 +5390,7 @@ app.MapPost("/api/employees/{id:int}/active-status", async (EmployeeRepository r
     if (request.ClientId <= 0 || request.IsActive is not bool isActive) return Results.BadRequest(new { error = "Select an employee and an active status." });
     try
     {
-        return await repository.SetActiveStatusAsync(id, request.ClientId, isActive, CurrentUser(context).Email)
+        return await repository.SetActiveStatusAsync(id, request.ClientId, isActive, CurrentUser(context).Email, request.ChangeReason)
             ? Results.Ok(new { isActive }) : Results.NotFound(new { error = "Employee not found for this client." });
     }
     catch (InvalidOperationException error) { return Results.BadRequest(new { error = error.Message }); }

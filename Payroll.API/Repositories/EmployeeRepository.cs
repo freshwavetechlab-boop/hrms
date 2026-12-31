@@ -96,8 +96,10 @@ WHERE u.IsActive=TRUE
   AND (@ClientId IS NULL OR u.ClientId=@ClientId)
 ORDER BY u.DisplayName,u.Email", new { ClientId = clientId });
     }
-    public async Task<EmployeeSaveResult> SaveAsync(Employee employee, string changedBy = "System", string? infotypeCode = null, string? changeReason = null, bool pfCappingOnly = false, bool deductionOnly = false, bool proRataOnly = false, bool? birthdayAllowanceIncluded = null)
+    public async Task<EmployeeSaveResult> SaveAsync(Employee employee, string changedBy = "System", string? infotypeCode = null, string? changeReason = null, bool pfCappingOnly = false, bool deductionOnly = false, bool proRataOnly = false, bool? birthdayAllowanceIncluded = null, bool? expectedActive = null)
     {
+        if (expectedActive.HasValue && (employee.Id <= 0 || infotypeCode != "0001"))
+            throw new InvalidOperationException("Edit active status under Organizational Assignment (0001).");
         var proRata = employee.ProRataChanges;
         if (birthdayAllowanceIncluded.HasValue && (employee.Id <= 0 || infotypeCode != "0008"
             || pfCappingOnly || deductionOnly || proRataOnly || employee.PfApplicabilityChange is not null
@@ -168,10 +170,17 @@ ORDER BY u.DisplayName,u.Email", new { ClientId = clientId });
             await tx.CommitAsync();
             return receipt;
         }
+        // A combined 0001 edit must pass the same identity checks as any other
+        // update. Activate before that check, deactivate after it. All writes,
+        // including the status audit and policy mapping, share this transaction.
+        if (expectedActive == false)
+            await WriteActiveStatusAsync(db, tx, employee.Id, employee.ClientId, employee.IsActive, changedBy, changeReason, expectedActive);
         var identity = (await PreviewRecruitmentAsync(employee, db, tx)).Rows.Single();
         if (identity.BlockingReasons.Count > 0) throw new InvalidOperationException(string.Join(" ", identity.BlockingReasons));
         if (identity.MatchedEmployeeId.HasValue && identity.MatchedEmployeeId != employee.Id)
             throw new InvalidOperationException($"This person matches employee {identity.MatchedEmployeeCode}. Edit the existing employee instead of creating a duplicate.");
+        if (expectedActive == true)
+            await WriteActiveStatusAsync(db, tx, employee.Id, employee.ClientId, employee.IsActive, changedBy, changeReason, expectedActive);
         employee.PfApplicabilityChange = pfChange;
         var id = await SaveWithOpenConnectionAsync(db, employee, changedBy, infotypeCode, changeReason, tx,
             synchronizeAttendancePolicies: !personalOnly && !bankOnly, personalOnly: personalOnly, bankOnly: bankOnly);
@@ -2199,9 +2208,19 @@ CREATE TABLE IF NOT EXISTS employee_audit_trail (
 
     static async Task SyncAttendancePolicyMappingsAsync(MySqlConnection db, Employee employee, Employee? before, MySqlTransaction? tx = null, BulkSaveContext? bulk = null)
     {
-        // Dated exits retain their previous policy membership for historical attendance.
-        if (!employee.IsActive && await db.ExecuteScalarAsync<bool>(@"SELECT EXISTS(SELECT 1 FROM employee_it0000_actions
-WHERE EmployeeId=@Id AND ClientId=@ClientId AND ActionType IN ('Resign','Retire','Terminate') AND Status IN ('Active','Historical'))", new { employee.Id, employee.ClientId }, tx)) return;
+        // A status change doesn't transfer the employee to another attendance group.
+        // Keep the roster for inactive staff (including dated exits) and preserve
+        // explicit assignments on unrelated master edits.
+        if (before?.ClientId == employee.ClientId)
+        {
+            if (!employee.IsActive) return;
+            if (before.WorkLocationId == employee.WorkLocationId && before.Department == employee.Department
+                && before.Designation == employee.Designation)
+            {
+                if (!before.IsActive) await RestoreAttendancePolicyAsync(db, tx, employee);
+                return;
+            }
+        }
         var clientIds = new[] { employee.ClientId, before?.ClientId ?? employee.ClientId }.Where(id => id > 0).Distinct().ToArray();
         var importedCohorts = bulk != null && tx != null ? await bulk.ReadMembershipsAsync(db, tx, clientIds)
             : await ReadExcelPayrollPolicyCohortsAsync(db, tx, clientIds);

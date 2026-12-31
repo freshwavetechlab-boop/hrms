@@ -1,4 +1,3 @@
-using Dapper;
 using MySqlConnector;
 using Payroll.API.Models;
 using Payroll.API.Services;
@@ -7,8 +6,6 @@ namespace Payroll.API.Repositories;
 
 public sealed partial class PayRunRepository
 {
-    private sealed record HardshipPosting(int EmployeeId, int WorkLocationId, DateTime EffectiveFrom, DateTime? EffectiveTo);
-
     private static async Task LoadSalaryRateContextsAsync(MySqlConnection db, MySqlTransaction tx, LocationSalaryRulesDocument rules,
         IReadOnlyCollection<PayRunSourceEmployee> employees, string month, IReadOnlyCollection<ManualLocationAttendanceRow> manualRows,
         bool wageProjection = false)
@@ -24,11 +21,6 @@ public sealed partial class PayRunRepository
         var start = ranges.Values.Min(c => c.Start); var end = ranges.Values.Max(c => c.End);
         var hardshipActive = !wageProjection && rules.HardshipRates.Any(rate => rate.EffectiveFrom <= DateOnly.FromDateTime(end));
         if (!hardshipActive && rules.WageRates.Count == 0) return;
-        var postings = !hardshipActive ? null : (await db.QueryAsync<HardshipPosting>("""
-            SELECT EmployeeId,WorkLocationId,EffectiveFrom,EffectiveTo FROM employee_it0001_org_assignment
-            WHERE ClientId=@clientId AND EmployeeId IN @ids AND EffectiveFrom<=@end AND (EffectiveTo IS NULL OR EffectiveTo>=@start)
-            ORDER BY EffectiveFrom DESC,Id DESC
-            """, new { clientId=rules.ClientId, ids, start, end }, tx)).ToLookup(p => p.EmployeeId);
         var dailyByEmployee = new Dictionary<int, Dictionary<DateTime, decimal>>();
         var siteRows = manualRows.ToLookup(row => row.EmployeeId);
         var split = new List<int>();
@@ -47,15 +39,11 @@ public sealed partial class PayRunRepository
                 else e.Wages = wages with { Sites = locations, Paid = locations.Values.SelectMany(site => site)
                     .GroupBy(day => day.Key).ToDictionary(group => group.Key, group => group.Sum(day => day.Value)) };
             }
-            if (postings is null) continue;
-            var days = Enumerable.Range(0,(range.End-range.Start).Days+1).Select(offset => {
-                var date = range.Start.AddDays(offset);
-                var posting = postings[e.Id].FirstOrDefault(p => p.EffectiveFrom <= date && (p.EffectiveTo is null || p.EffectiveTo >= date));
-                return new HardshipPayrollContext.Day(date, posting?.WorkLocationId ?? e.WorkLocationId);
-            }).ToArray();
-            var context = new HardshipPayrollContext(rules,days,locations,e.EmployeeCode,postings.Contains(e.Id));
-            e.Hardship=context;
-            if (locations.Count == 0 && context.ForLocation(null, days.Length)?.Bands.Count > 1)
+            if (!hardshipActive) continue;
+            // IT0001 edits are not attendance. Only this period's split parts or dated
+            // location attendance can override the employee's single work location.
+            e.Hardship = new HardshipPayrollContext(rules, range.Start, range.End, e.WorkLocationId, locations, e.EmployeeCode);
+            if (locations.Count == 0 && e.Hardship.ForLocation(null, (range.End - range.Start).Days + 1)?.Bands.Count > 1)
                 split.Add(e.Id);
         }
         if (split.Count == 0) return;

@@ -1,6 +1,6 @@
 namespace Payroll.API.Models;
 
-public sealed record SetEmployeeActiveStatusRequest(int ClientId, bool? IsActive);
+public sealed record SetEmployeeActiveStatusRequest(int ClientId, bool? IsActive, string? ChangeReason = null);
 public sealed record EmployeePfApplicabilityChange(bool? Applicable);
 // Missing change preserves the saved choice. A null value restores template inheritance.
 public sealed record EmployeeProRataChange(string ComponentId, string FromMonth, bool? Enabled);

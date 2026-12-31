@@ -315,9 +315,10 @@ export const updateEmployeeCode = (id: number, change: { clientId: number; expec
   return postJson<typeof body, EmployeeSaveReceipt>(`/api/employees?${query}`, body, { id: 0 }, { toast: false })
 }
 
-export const saveEmployee = (employee: Employee, infotypeCode?: string, changeReason = '') => {
+export const saveEmployee = (employee: Employee, infotypeCode?: string, changeReason = '', expectedActive?: boolean) => {
   const query = new URLSearchParams()
   if (infotypeCode) query.set('infotypeCode', infotypeCode)
+  if (expectedActive !== undefined) query.set('expectedActive', String(expectedActive))
   if (changeReason.trim()) query.set('changeReason', changeReason.trim())
   return postJson<Employee, EmployeeSaveReceipt>(`/api/employees${query.size ? `?${query}` : ''}`, employee, { id: 0 })
 }
@@ -347,8 +348,9 @@ export const saveSalaryProfile = (employeeId: number, body: {
 export const getEmployeeAuditTrail = (id: number) => getJson<EmployeeAuditTrail[]>(`/api/employees/${id}/audit`, [])
 export const getActiveEmployeeInfotypes = (clientId: number) => getJson<EmployeeInfotypeRecord[]>(`/api/employees/infotypes/active?clientId=${clientId}`, [])
 export const processEmployeeAction = (request: EmployeeActionRequest) => postJson<EmployeeActionRequest, Employee | null>('/api/employees/actions', request, null)
-export const setEmployeeActiveStatus = (id: number, clientId: number, isActive: boolean) =>
-  postJson<{ clientId: number; isActive: boolean }, { isActive: boolean } | null>(`/api/employees/${id}/active-status`, { clientId, isActive }, null, { toast: false })
+export const setEmployeeActiveStatus = (id: number, clientId: number, isActive: boolean, changeReason = '') =>
+  postJson<{ clientId: number; isActive: boolean; changeReason?: string }, { isActive: boolean } | null>(
+    `/api/employees/${id}/active-status`, { clientId, isActive, changeReason: changeReason.trim() || undefined }, null, { toast: false })
 export const getEmployeeDeletePreview = (id: number) => getJson<EmployeeDeletePreview>(`/api/employees/${id}/delete-preview`, { employeeId: id, employeeCode: '', employeeName: '', links: ['Unable to validate employee links.'], canDelete: false })
 export const deleteEmployee = (id: number) => deleteJson(`/api/employees/${id}?permanent=true`, null, { toast: false })
 export const downloadEmployeeImportTemplate = (clientId: number) => getBlob(`/api/employees/import-template?clientId=${clientId}`)

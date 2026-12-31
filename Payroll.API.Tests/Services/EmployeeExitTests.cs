@@ -10,6 +10,33 @@ namespace Payroll.API.Tests.Services;
 public sealed class EmployeeExitTests
 {
     [Fact]
+    public void ActiveCheckboxAllowsManualReactivationButRejectsStaleCombinedEdits()
+    {
+        var employee = new Employee { Id = 1, ClientId = 42, IsActive = false };
+        EmployeeRepository.ValidateActiveStatusChange(employee, true, false);
+        EmployeeRepository.ValidateActiveStatusChange(employee, true, null);
+        Assert.Throws<InvalidOperationException>(() => EmployeeRepository.ValidateActiveStatusChange(employee, false, false));
+        employee.IsActive = true;
+        Assert.Throws<InvalidOperationException>(() => EmployeeRepository.ValidateActiveStatusChange(employee, true, false));
+        EmployeeRepository.ValidateActiveStatusChange(employee, false, true);
+    }
+
+    [Theory]
+    [InlineData("Resign", 5)]
+    [InlineData("Retire", 5)]
+    [InlineData("Terminate", 5)]
+    [InlineData("Resign", 25)]
+    public void ActiveCheckboxCannotOverrideAnExitOrScheduledExit(string action, int day)
+    {
+        var employee = new Employee { Id = 1, ClientId = 42, IsActive = false };
+        EmployeeRepository.ApplyEmploymentStatus([employee], [new() { EmployeeId = 1, ClientId = 42,
+            ActionType = action, EffectiveFrom = new(2026, 12, day) }], new(2026, 12, 15));
+        foreach (var expected in new bool?[] { null, false })
+            Assert.Contains("rehire", Assert.Throws<InvalidOperationException>(() =>
+                EmployeeRepository.ValidateActiveStatusChange(employee, true, expected)).Message);
+    }
+
+    [Fact]
     public void SuggestedWorkWeekIsAUsableCalendarForTheExistingAttendanceEngine()
     {
         var calendar = new AttendanceWorkWeek("Sunday off", ExcelPayrollSetupRepository.SundayOffConfiguration);

@@ -346,6 +346,17 @@ test('client-scoped access does not read or show the global scheduler action', a
   } finally { h.close() }
 })
 
+test('Select all recovers returning employees and leaves inactive membership to the server', async () => {
+  const h = nativePolicy({ roster: [...employees, member(10), member(11, { isActive: false })] })
+  try {
+    await h.flush(); h.edit()
+    assert.ok(h.all(p => p.title === 'Employees (8/10)').length)
+    h.button('Select all').onClick(); h.render()
+    h.button('Update policy').onClick(); await h.flush()
+    assert.deepEqual(h.writes[0].employeeIds, [1, 2, 3, 4, 5, 6, 7, 8, 9, 10])
+  } finally { h.close() }
+})
+
 test('native Edit displays all eight saved in-scope members even when another active policy also lists five', async () => {
   const h = nativePolicy({ groups: [policy(), policy({ id: 99, policyBatchId: 'other-batch', name: 'Other saved policy', employeeIds: [4, 5, 6, 7, 8, 9] })] })
   try {
@@ -498,6 +509,7 @@ async function checkDefaultPolicyEdit({ configured = false, changedWorkWeek, cha
     './SearchSelect': { default: 'SearchSelect', selectOptions: values => values.map(value => ({ label: value, value })) },
     './AttendanceSettingsForm': { default: 'AttendanceSettings', AttendanceRuleFields: 'AttendanceRuleFields', AttendanceRuleExtensions: 'AttendanceRuleExtensions' },
     './AttendanceShiftsManager': { default: 'AttendanceShifts' },
+    './AttendancePolicyProfile': { EmployeeDivisors: 'EmployeeDivisors' },
     './ClLwpPolicySimulator': { default: 'ClLwp' },
     './layout/AppPageHeader': { PageHeaderPortal: 'PageHeaderPortal' },
   })

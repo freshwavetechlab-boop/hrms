@@ -503,7 +503,13 @@ export default function EmployeePage({ view = 'master' }: { view?: EmployeePageV
   const saveEmployee = async () => {
     if (saveInFlight.current) return
     setSaveError('')
-    if (updatedSalary) { setSaveError('Review the updated Basic Pay before saving this employee.'); return }
+    const statusChanged = !!employee.id && !!savedEmployee && employee.isActive !== savedEmployee.isActive
+    const statusOnly = statusChanged && JSON.stringify({ ...employee, isActive: savedEmployee.isActive }) === JSON.stringify(savedEmployee)
+    if (statusChanged && employeeInfotype !== '0001') {
+      setSaveError('Open 0001 - Organizational Assignment to save the active status change.')
+      return
+    }
+    if (!statusOnly && updatedSalary) { setSaveError('Review the updated Basic Pay before saving this employee.'); return }
     if (editedCode && employeeInfotype !== '0001') {
       setSaveError('Open 0001 - Organizational Assignment to save the employee code change.')
       return
@@ -514,7 +520,7 @@ export default function EmployeePage({ view = 'master' }: { view?: EmployeePageV
       setSaveError('Open Basic Pay to save statutory deduction selections.')
       return
     }
-    if (editKind !== 'code' && (!hasStatutoryChanges || salaryEdited) && (!employee.id || employeeInfotype !== '0002') && chosenStructure && (employee.annualCtc || dailyRateSalary)) {
+    if (!statusOnly && editKind !== 'code' && (!hasStatutoryChanges || salaryEdited) && (!employee.id || employeeInfotype !== '0002') && chosenStructure && (employee.annualCtc || dailyRateSalary)) {
       const validation = salaryValidationInputs(chosenStructure, setup.salaryComponents, setup.statutoryPolicies?.esic?.enabled)
       // As in template validation, this only checks the expression. The native preview resolves the dated wage.
       const invalid = calculateSalaryDetails(employee.annualCtc, validation.components, validation.template, salaryOverrides,
@@ -527,9 +533,23 @@ export default function EmployeePage({ view = 'master' }: { view?: EmployeePageV
     saveInFlight.current = true
     setSavingEmployee(true)
     try {
+      if (statusOnly) {
+        const result = await setEmployeeActiveStatus(employee.id, employee.clientId, employee.isActive, changeReason)
+        if (currentDataScope.current !== dataScope || token !== editorGeneration.current) return
+        if (!result.ok || result.data?.isActive !== employee.isActive) {
+          setSaveError(result.error || 'The employee status could not be confirmed.')
+          return
+        }
+        notifyEmployeeMasterSaved(employee.clientId, { payrollEligibilityChanged: true })
+        closeModal()
+        notify(`${code} is now ${employee.isActive ? 'active' : 'inactive'}.`, 'success')
+        void load()
+        return
+      }
       const response = editKind === 'code' && savedEmployee
         ? await updateEmployeeCode(employee.id, { clientId: employee.clientId, expectedEmployeeCode: savedEmployee.employeeCode, employeeCode: code, changeReason })
-        : await persistEmployee(toEmployeePayload(normalizeEmployeeSalary(editedCode ? { ...employee, employeeCode: code } : employee, salaryOverrides)), employeeInfotype, changeReason)
+        : await persistEmployee(toEmployeePayload(normalizeEmployeeSalary(editedCode ? { ...employee, employeeCode: code } : employee, salaryOverrides)), employeeInfotype, changeReason,
+            statusChanged ? savedEmployee.isActive : undefined)
       if (currentDataScope.current !== dataScope || token !== editorGeneration.current) return
       if (!response.ok) { setSaveError(response.error || 'Unable to save employee.'); return }
       if (!response.data.id || (!isNew && response.data.id !== employee.id) || (editedCode && response.data.employeeCode !== code)) {
@@ -537,7 +557,7 @@ export default function EmployeePage({ view = 'master' }: { view?: EmployeePageV
         void load()
         return
       }
-      notifyEmployeeMasterSaved(employee.clientId, { pfApplicabilityChanged: hasStatutoryChanges, payrollEligibilityChanged: employeeInfotype === '0008' })
+      notifyEmployeeMasterSaved(employee.clientId, { pfApplicabilityChanged: hasStatutoryChanges, payrollEligibilityChanged: statusChanged || employeeInfotype === '0008' })
       if (isNew) {
         const saved = { ...employee, id: response.data.id, employeeCode: response.data.employeeCode ?? code }
         if (saved.pfCappingChange) {
