@@ -405,6 +405,11 @@ button.recruitment-q-hiring-pill:disabled { cursor: default; opacity: .7; }
   letter-spacing: -.025em;
 }
 
+.recruitment-q-modal.recruitment-q-unpublish .ant-modal-header {
+  padding-inline-end: 24px;
+  background: transparent;
+}
+
 .recruitment-q-modal.recruitment-q-role-editor .ant-modal-body {
   display: flex;
   flex-direction: column;

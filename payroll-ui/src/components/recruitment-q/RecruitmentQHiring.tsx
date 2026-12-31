@@ -1,11 +1,11 @@
 import { lazy, Suspense, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
-import { Alert, Button, Dropdown, Input, message, Modal, Pagination, Popconfirm, Popover, Select, Space, Spin } from 'antd'
+import { Alert, Button, Dropdown, Input, message, Modal, Pagination, Popover, Select, Space, Spin } from 'antd'
 import { BranchesOutlined, CalendarOutlined, CheckCircleOutlined, ClockCircleOutlined, CopyOutlined, DownOutlined, EditOutlined, FileExcelOutlined,
   ExportOutlined, FileTextOutlined, InfoCircleOutlined, LockOutlined, PlusOutlined, RobotOutlined, RocketOutlined, SearchOutlined, SettingOutlined, StopOutlined, TeamOutlined } from '@ant-design/icons'
 import { WorkspaceIcon } from '../../theme/WorkspaceTheme'
 import { getJsonResult, postJson } from '../../services/apiClient'
 import { currentRecruitmentJobPostings } from '../../services/recruitmentJobVersions'
-import { closeRecruitmentJobPosting, getPublicCareerJobResult, normalizePublicCareerUrl, publishRecruitmentJobPosting } from '../../services/recruitmentOrchestrationService'
+import { getPublicCareerJobResult, normalizePublicCareerUrl, publishRecruitmentJobPosting } from '../../services/recruitmentOrchestrationService'
 import { submitRecruitmentRequisition } from '../../services/recruitmentService'
 import type { Client, RecruitmentOpenPosition, RecruitmentRequisition } from '../../types/payroll'
 import type { RecruitmentJobPosting, RecruitmentPositionOption } from '../../types/recruitmentOrchestration'
@@ -14,6 +14,7 @@ import { formatPublicJobSalary, formatRecruitmentExperience } from '../../utils/
 import { canEditHiringRequest, hasRecruitmentPermission } from '../../utils/requisitionAccess'
 import { useAuthSession } from '../AuthGate'
 import RecruitmentHiringProgress from '../RecruitmentHiringProgress'
+import RecruitmentUnpublishDialog from '../RecruitmentUnpublishDialog'
 import { RecruitmentCtcBadge } from '../RecruitmentOfferCtc'
 import type { WorkflowTask } from '../WorkflowTasks'
 import RecruitmentQFilterLabel, { recruitmentQFilterOptions } from './RecruitmentQFilterLabel'
@@ -216,7 +217,10 @@ const statusTone = (status: string) => {
   return 'is-muted'
 }
 
-const statusLabel = (status: string, view: HiringProps['view']) => status === 'Draft' ? (view === 'needs' ? 'Just noted' : 'Not live yet') : status
+function statusLabel(status: string, view: HiringProps['view']) {
+  if (status === 'Draft') return view === 'needs' ? 'Just noted' : 'Not live yet'
+  return view === 'jobs' && status === 'Closed' ? 'Unpublished' : status
+}
 const postingBadges: Record<string, { icon: ReactNode; tone: string }> = {
   Live: { icon: <CheckCircleOutlined />, tone: 'is-success' },
   Scheduled: { icon: <CalendarOutlined />, tone: 'is-warning' },
@@ -244,6 +248,7 @@ export default function RecruitmentQHiring({ clientId, clientName, clients, view
   const [bulkCandidateJob, setBulkCandidateJob] = useState<RecruitmentJobPosting>()
   const [focusedNeed, setFocusedNeed] = useState<RecruitmentRequisition>()
   const [focusedJob, setFocusedJob] = useState<RecruitmentJobPosting>()
+  const [unpublishId, setUnpublishId] = useState<number>()
   const [needTransition, setNeedTransition] = useState<{ row: RecruitmentRequisition; mode: 'submit' | 'approval' }>()
   const [loading, setLoading] = useState(true)
   const [needsPostingsReady, setNeedsPostingsReady] = useState(false)
@@ -291,7 +296,7 @@ export default function RecruitmentQHiring({ clientId, clientName, clients, view
       })
       setNeedsPostingsReady(!canViewJobs)
       setNeedsPostingsFailed(false)
-      if (canViewJobs && canAdd) void loadPostings().then(result => {
+      if (canViewJobs && canPublish) void loadPostings().then(result => {
         if (!current()) return
         if (result.ok) setJobs(currentRecruitmentJobPostings(result.data.filter(row => row.clientId === clientId)))
         setNeedsPostingsReady(result.ok)
@@ -318,13 +323,14 @@ export default function RecruitmentQHiring({ clientId, clientName, clients, view
       })
     } else setLoading(false)
     return () => controller.abort()
-  }, [active, clientId, canAdd, canReadPositionDetails, canViewJobs, view, refreshKey, refresh])
+  }, [active, clientId, canPublish, canReadPositionDetails, canViewJobs, view, refreshKey, refresh])
 
   useEffect(() => {
     setPage(1)
     setQuery('')
     setFilter('')
     setFeedback('')
+    setUnpublishId(undefined)
   }, [clientId, view])
 
   function closeEditor() {
@@ -356,24 +362,17 @@ export default function RecruitmentQHiring({ clientId, clientName, clients, view
     onChanged(posting || undefined)
   }
 
-  async function changePosting(job: RecruitmentJobPosting, next: 'publish' | 'close') {
-    if (actionGuard.current || !canPublish) return
+  async function publishPosting(job: RecruitmentJobPosting) {
+    if (actionGuard.current || !canPublish || job.clientId !== clientId) return
     actionGuard.current = true
-    setAction(`${next}:${job.id}`)
+    setAction(`publish:${job.id}`)
     setFeedback('')
     onPendingChange?.({ dirty: false, busy: true })
     try {
-      if (next === 'close') {
-        const result = await closeRecruitmentJobPosting(job.id)
-        if (!result.ok) throw new Error(result.error || 'Could not close the job.')
-        void message.success('Job closed. Existing candidates are still available.')
-        onChanged()
-      } else {
-        const result = await publishRecruitmentJobPosting(job.id)
-        if (!result.ok || !result.data) throw new Error(result.error || 'Could not publish the job.')
-        void message.success(postingStatus(result.data) === 'Scheduled' ? 'Job published and scheduled.' : 'Job is live.')
-        onChanged(result.data)
-      }
+      const result = await publishRecruitmentJobPosting(job.id)
+      if (!result.ok || !result.data) throw new Error(result.error || 'Could not publish the job.')
+      void message.success(postingStatus(result.data) === 'Scheduled' ? 'Job published and scheduled.' : 'Job is live.')
+      onChanged(result.data)
     } catch (cause) {
       setFeedback(cause instanceof Error ? cause.message : 'Could not update the job.')
     } finally {
@@ -438,7 +437,15 @@ export default function RecruitmentQHiring({ clientId, clientName, clients, view
   const positionById = useMemo(() => new Map(positions.map(row => [row.id, row])), [positions])
   const scopedNeeds = needs.filter(row => row.clientId === clientId)
   const scopedJobs = jobs.filter(row => row.clientId === clientId)
-  const publishedPositionIds = new Set(scopedJobs.filter(row => ['Published', 'Closed'].includes(row.status)).map(row => row.positionId))
+  const postingByPosition = new Map(scopedJobs.filter(row => row.positionId > 0 && ['Published', 'Closed'].includes(row.status))
+    .map(row => [row.positionId, row]))
+  const unpublishTarget = canPublish && canViewJobs && unpublishId != null && scopedJobs.find(job => job.id === unpublishId && job.status === 'Published')
+  function unpublishButton(job: RecruitmentJobPosting) {
+    if (!canPublish || !canViewJobs || job.status !== 'Published' || !(job.id > 0)) return null
+    return <Button size="small" danger icon={<StopOutlined />} disabled={Boolean(action)}
+      aria-label={`Unpublish ${job.publicTitle || job.positionTitle}`}
+      onClick={() => { setFeedback(''); setUnpublishId(job.id) }}>Unpublish</Button>
+  }
   const statuses = [...new Set(view === 'needs' ? scopedNeeds.map(row => row.status) : scopedJobs.map(postingStatus))].filter(Boolean)
   const search = query.trim().toLowerCase()
   const filteredNeeds = scopedNeeds.filter(row => (!filter || row.status === filter) && `${row.positionTitle} ${row.department} ${row.rfrNumber} ${row.jobLocation}`.toLowerCase().includes(search))
@@ -490,8 +497,11 @@ export default function RecruitmentQHiring({ clientId, clientName, clients, view
           const status = row.status || 'Draft'
           const progress = requestProgress(status)
           const canEdit = canEditHiringRequest(user, row)
+          const posting = canViewJobs && canPublish && needsPostingsReady && row.openPositionId
+            ? postingByPosition.get(row.openPositionId) : undefined
+          const jobStatus = posting && postingStatus(posting)
           const finishAvailable = row.sourceType === 'Quick Recruitment' && canAdd && needsPostingsReady
-            && ['Draft', 'Approved'].includes(row.status) && !publishedPositionIds.has(row.openPositionId || 0)
+            && ['Draft', 'Approved'].includes(row.status) && !posting
           const candidatesAvailable = canViewCandidates && Boolean(row.openPositionId)
           const statusActions = [
             { key: 'edit', label: canEdit ? 'Edit hiring need' : 'View hiring need', onClick: () => setFocusedNeed(row) },
@@ -536,10 +546,12 @@ export default function RecruitmentQHiring({ clientId, clientName, clients, view
               {status === 'Pending Approval' && <CardFact label="Approval"><strong>{row.pendingApproverName ? `With ${row.pendingApproverName}` : 'Approver assignment pending'}</strong>
                 {row.approvalStageName && <small>{row.approvalStageName}</small>}</CardFact>}
             </dl>
-            {(finishAvailable || candidatesAvailable) && <div className="recruitment-q-hiring-actions recruitment-q-need-actions">
+            {(posting || finishAvailable || candidatesAvailable) && <div className="recruitment-q-hiring-actions recruitment-q-need-actions">
+              {jobStatus && <span className={`recruitment-q-hiring-pill ${postingBadges[jobStatus]?.tone || 'is-muted'}`}>Job · {statusLabel(jobStatus, 'jobs')}</span>}
               {finishAvailable && <Button size="small" loading={action === `need:${row.id}`} disabled={Boolean(action) && action !== `need:${row.id}`}
                 onClick={() => void finishPublishing(row)}>Finish publishing</Button>}
               {candidatesAvailable && <Button size="small" icon={<TeamOutlined />} onClick={() => onOpenCandidates(row.openPositionId!)}>Candidates</Button>}
+              {posting && unpublishButton(posting)}
             </div>}
           </article>
         })}
@@ -588,7 +600,7 @@ export default function RecruitmentQHiring({ clientId, clientName, clients, view
           return <article className="recruitment-q-card recruitment-q-glass recruitment-q-hiring-card recruitment-q-water-card" data-posting-status={status} key={row.id}>
             {live && <RecruitmentQProgressWater percent={openings?.percent ?? null} tone="green" direction="vertical" status={statusLabel(status, view)} />}
             {status === 'Ended' && <RecruitmentQProgressWater percent={100} tone="red" direction="vertical" status="Ended" />}
-            {status === 'Closed' && <RecruitmentQProgressWater percent={100} tone="violet" direction="vertical" status="Closed" />}
+            {status === 'Closed' && <RecruitmentQProgressWater percent={100} tone="violet" direction="vertical" status={statusLabel(status, view)} />}
             <div className="recruitment-q-hiring-card-head recruitment-q-hiring-edit-head">
               <div>
                 <h2>{row.publicTitle || row.positionTitle}</h2>
@@ -652,11 +664,9 @@ export default function RecruitmentQHiring({ clientId, clientName, clients, view
                   loading={action === `copy:${row.id}`} onClick={() => void copyJobLink(row)}>Copy job link</Button>
                 <Button size="small" icon={<ExportOutlined />} href={url} target="_blank" rel="noopener noreferrer">See job page</Button>
               </>}
-              {canPublish && published && <Popconfirm title="Close this job?" description="The public link will stop accepting applications." okText="Close job" okButtonProps={{ danger: true }}
-                onConfirm={() => changePosting(row, 'close')}><Button size="small" danger icon={<StopOutlined />} loading={action === `close:${row.id}`}
-                  disabled={Boolean(action) && action !== `close:${row.id}`}>Close job</Button></Popconfirm>}
+              {unpublishButton(row)}
               {canPublish && ['Draft', 'Closed'].includes(row.status) && <Button type="primary" size="small" icon={<RocketOutlined />}
-                loading={action === `publish:${row.id}`} disabled={Boolean(action) && action !== `publish:${row.id}`} onClick={() => void changePosting(row, 'publish')}>{status === 'Closed' ? 'Republish' : 'Publish'}</Button>}
+                loading={action === `publish:${row.id}`} disabled={Boolean(action) && action !== `publish:${row.id}`} onClick={() => void publishPosting(row)}>{status === 'Closed' ? 'Republish' : 'Publish'}</Button>}
             </div>
           </article>
         })}
@@ -682,6 +692,17 @@ export default function RecruitmentQHiring({ clientId, clientName, clients, view
       <RecruitmentRequisitionEditor key={focusedNeed.id} focusedRequest={focusedNeed} initialClientId={clientId} clientScopeManaged embedded
         onFocusedClose={() => setFocusedNeed(undefined)} onFocusedPendingChange={onPendingChange} onChanged={refreshNeed} />
     </Suspense>}
+    {unpublishTarget && <RecruitmentUnpublishDialog className="recruitment-q-modal recruitment-q-unpublish" posting={unpublishTarget}
+      busy={Boolean(action)} onCancel={() => setUnpublishId(undefined)}
+      onBusyChange={busy => {
+        actionGuard.current = busy
+        setAction(busy ? `close:${unpublishTarget.id}` : '')
+        onPendingChange?.({ dirty: false, busy })
+      }}
+      onUnpublished={job => {
+        setUnpublishId(undefined)
+        refreshJob(job)
+      }} />}
     {focusedJob && <Suspense fallback={<Spin size="small" />}>
       <RecruitmentJobEditor key={focusedJob.id} posting={focusedJob} displayStatus={statusLabel(postingStatus(focusedJob), 'jobs')}
         statusBadge={postingBadges[postingStatus(focusedJob)]} onClose={() => setFocusedJob(undefined)} onSaved={refreshJob} onPendingChange={onPendingChange} />

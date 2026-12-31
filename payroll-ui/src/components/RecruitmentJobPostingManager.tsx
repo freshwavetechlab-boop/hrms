@@ -3,6 +3,7 @@ import { useRecruitmentRefresh } from '../hooks/useRecruitmentRefresh'
 import DataTable from './DataTable'
 import { useRecruitmentPreference, useRecruitmentView } from '../hooks/useRecruitmentPreferences'
 import RecruitmentHiringProgress from './RecruitmentHiringProgress'
+import RecruitmentUnpublishDialog from './RecruitmentUnpublishDialog'
 import { RecruitmentFilterPanel, RecruitmentQuickFilters } from './RecruitmentRecordList'
 import { formatPublicJobSalary, formatRecruitmentExperience } from '../utils/publicJobsBoard'
 import { apiUtcDate } from '../utils/apiDateTime'
@@ -22,7 +23,7 @@ import { useRecruitmentAgenticTask } from './agentic/RecruitmentAgenticContext'
 import { useToast, type ToastType } from './ToastProvider'
 import { getClients } from '../services/payrollService'
 import {
-  closeRecruitmentJobPosting, deleteRecruitmentJobPosting, getRecruitmentJobDescriptions,
+  deleteRecruitmentJobPosting, getRecruitmentJobDescriptions,
   getRecruitmentJobPosting, getRecruitmentJobPostings, getRecruitmentOrchestrationLookups, getPublicCareerJob,
   normalizePublicCareerUrl, publishRecruitmentJobPosting, saveRecruitmentJobPosting, updateRecruitmentJobPostingAutomation,
   updateRecruitmentJobPublishing,
@@ -57,7 +58,6 @@ const emptyLookups: RecruitmentOrchestrationLookups = {
 }
 const editableStatuses = new Set(['Draft'])
 type ActionFeedback = { type: ToastType; message: string; description?: string }
-type ConfirmationAction = 'publish' | 'close'
 
 export default function RecruitmentJobPostingManager({ initialClientId = 0, clientScopeManaged = false, initialPositionId = 0, onPublished, onManageCandidateForms }: Props) {
   const recordView = useRecruitmentView()
@@ -82,7 +82,7 @@ export default function RecruitmentJobPostingManager({ initialClientId = 0, clie
   const [loading, setLoading] = useState(false)
   const [agenticContextReady, setAgenticContextReady] = useState(false)
   const [actionBusy, setActionBusy] = useState(false)
-  const [confirmationAction, setConfirmationAction] = useState<ConfirmationAction | null>(null)
+  const [unpublishId, setUnpublishId] = useState<number>()
   const [confirmationError, setConfirmationError] = useState('')
   const [actionFeedback, setActionFeedback] = useState<ActionFeedback | null>(null)
   const [quickPublishTarget, setQuickPublishTarget] = useState<RecruitmentJobPosting | null>(null)
@@ -98,6 +98,7 @@ export default function RecruitmentJobPostingManager({ initialClientId = 0, clie
   }, [])
 
   useEffect(() => {
+    setUnpublishId(undefined)
     if (!clientId && !canViewAllClients) return
     void loadClient(clientId)
   }, [clientId])
@@ -115,6 +116,8 @@ export default function RecruitmentJobPostingManager({ initialClientId = 0, clie
     ? lookups.positions.filter(row => row.clientId === editorClientId)
     : lookups.positions, [lookups.positions, editorClientId])
   const currentPostings = useMemo(() => withRosterDraftJobs(currentRecruitmentJobPostings(postings), draftRequests, clientId), [postings, draftRequests, clientId])
+  const unpublishTarget = canPublish && unpublishId != null && (editor ? [editor] : postings)
+    .find(row => row.id === unpublishId && row.status === 'Published' && (!clientId || row.clientId === clientId))
   const historicalPostings = useMemo(() => postings.filter(row => !currentPostings.some(current => current.id === row.id)), [postings, currentPostings])
   const jobFilterDefinitions = useMemo(() => {
     const positionById = new Map(lookups.positions.map(row => [row.id, row]))
@@ -193,7 +196,7 @@ export default function RecruitmentJobPostingManager({ initialClientId = 0, clie
     ])
     if (!stillSafe()) return false
     setDraftRequests(requests); setLookups(lookupRows); setPostings(postingRows)
-  }, !editor && !actionBusy && !quickPublishTarget && !confirmationAction)
+  }, !editor && !actionBusy && !quickPublishTarget && !unpublishTarget)
 
   async function loadPositionContext(positionId: number, allPositions = positions) {
     const position = allPositions.find(row => row.id === positionId)
@@ -284,7 +287,6 @@ export default function RecruitmentJobPostingManager({ initialClientId = 0, clie
     if (error) { report('warning', 'Select an approved role', error); return }
     setQuickPublishTarget(withPublishDates({ ...editor, applicationFormVersionId: effectiveApplicationFormVersionId }, positions))
     setConfirmationError('')
-    setConfirmationAction('publish')
   }
 
   async function publishFromCard(row: RecruitmentJobPosting) {
@@ -301,7 +303,6 @@ export default function RecruitmentJobPostingManager({ initialClientId = 0, clie
       : { ...detailed, applicationFormVersionId: defaultFormVersionId }
     setQuickPublishTarget(withPublishDates(publishable, lookups.positions))
     setConfirmationError('')
-    setConfirmationAction('publish')
   }
 
   async function copyPostingLink(row: RecruitmentJobPosting) {
@@ -338,12 +339,6 @@ export default function RecruitmentJobPostingManager({ initialClientId = 0, clie
     setPostings(current => current.map(row => row.id === response.data!.id ? response.data! : row))
   }
 
-  function unpublishPosting() {
-    if (!editor?.id) { report('warning', 'Posting cannot be unpublished', 'Select a saved posting first.'); return }
-    setConfirmationError('')
-    setConfirmationAction('close')
-  }
-
   async function confirmPublish() {
     const target = quickPublishTarget ?? editor
     if (!target) return
@@ -362,7 +357,6 @@ export default function RecruitmentJobPostingManager({ initialClientId = 0, clie
     if (!saved.ok || !saved.data) {
       const current = target.id ? await getRecruitmentJobPosting(target.id) : null
       if (current?.status === 'Published') {
-        setConfirmationAction(null)
         setQuickPublishTarget(null)
         setActionBusy(false)
         setActionFeedback({ type: 'success', message: 'Job is already live.', description: normalizePublicCareerUrl(current.publicUrl, current.publicSlug) })
@@ -404,7 +398,6 @@ export default function RecruitmentJobPostingManager({ initialClientId = 0, clie
 
     const publishedUrl = normalizePublicCareerUrl(response.data.publicUrl, response.data.publicSlug)
     const publicJob = publishedUrl ? await getPublicCareerJob(response.data.publicSlug) : null
-    setConfirmationAction(null)
     setQuickPublishTarget(null)
     setActionBusy(false)
     if (!publishedUrl) {
@@ -432,26 +425,14 @@ export default function RecruitmentJobPostingManager({ initialClientId = 0, clie
     if (agenticPublishing.active) setEditor(null)
   }
 
-  async function confirmClose() {
-    if (!editor?.id) return
-    const postingId = editor.id
-    setActionBusy(true)
-    setConfirmationError('')
-    setActionFeedback({ type: 'info', message: 'Unpublishing job posting...', description: 'Waiting for the server to stop new public applications.' })
-    const response = await closeRecruitmentJobPosting(postingId)
-    if (!response.ok) {
-      const error = response.error || 'The server could not unpublish this posting.'
-      setActionBusy(false)
-      setConfirmationError(error)
-      setActionFeedback({ type: 'error', message: 'Unpublish failed', description: error })
-      notify(error, 'error')
-      return
+  function handleUnpublished(posting: RecruitmentJobPosting) {
+    setUnpublishId(undefined)
+    setPostings(current => current.map(row => row.id === posting.id ? posting : row))
+    if (editor?.id === posting.id) {
+      setEditor(posting)
+      setActionFeedback({ type: 'success', message: 'Job posting unpublished.', description: 'New public applications are no longer accepted. You can publish it again from the archived tab.' })
     }
-    setConfirmationAction(null)
-    setActionBusy(false)
-    setActionFeedback({ type: 'success', message: 'Job posting unpublished.', description: 'New public applications are no longer accepted. You can publish it again from the archived tab.' })
-    notify('Job posting unpublished.', 'success')
-    await loadClient(clientId, postingId)
+    void loadClient(clientId, editor?.id === posting.id ? posting.id : 0)
   }
 
   async function copyLink() {
@@ -477,6 +458,8 @@ export default function RecruitmentJobPostingManager({ initialClientId = 0, clie
                   <Button icon={<EditOutlined />} onClick={event => { event.stopPropagation(); void choosePosting(row) }}>{canPublish && row.status === 'Draft' ? 'Edit' : 'View'}</Button>
                   {canPublish && row.status === 'Draft' && <Button type="primary" icon={<RocketOutlined />} loading={quickPublishingId === row.id} onClick={event => { event.stopPropagation(); void publishFromCard(row) }}>Publish</Button>}
                   {canAddCandidate && row.status === 'Published' && <Button type="primary" icon={<UserAddOutlined />} onClick={event => { event.stopPropagation(); navigate(`/recruitment/applications?clientId=${row.clientId}&upload=single&positionId=${row.positionId}&jobPostingId=${row.id}`) }}>Add candidate</Button>}
+                  {canPublish && row.status === 'Published' && row.id > 0 && <Button danger icon={<CloseCircleOutlined />} disabled={actionBusy || !!quickPublishingId}
+                    aria-label={`Unpublish ${row.publicTitle || row.positionTitle}`} onClick={() => setUnpublishId(row.id)}>Unpublish</Button>}
                 </Space></div>)
 
   return <section className="orchestration-shell posting-manager">
@@ -557,15 +540,15 @@ export default function RecruitmentJobPostingManager({ initialClientId = 0, clie
             <div className="orchestration-toolbar">
               <Space wrap><PostingStatus status={editor.status} />{editor.applicationCount > 0 && <Badge count={editor.applicationCount} overflowCount={99999} showZero color="#6b4eff" />}</Space>
               <Space wrap>
-                {publicUrl && <Button icon={<CopyOutlined />} disabled={actionBusy} onClick={() => void copyLink()}>Copy public link</Button>}
+                {editor.status !== 'Closed' && publicUrl && <Button icon={<CopyOutlined />} disabled={actionBusy} onClick={() => void copyLink()}>Copy public link</Button>}
                 {editor.status === 'Published' && publicUrl && <Button icon={<GlobalOutlined />} href={publicUrl} target="_blank" rel="noreferrer">Open public page</Button>}
-                {canPublish && editor.status === 'Published' && <Button danger icon={<CloseCircleOutlined />} disabled={actionBusy} onClick={unpublishPosting}>Unpublish</Button>}
-                {canPublish && (editor.status === 'Draft' || editor.status === 'Closed') && <Button data-testid="job-posting-publish-button" type="primary" icon={<RocketOutlined />} loading={actionBusy && confirmationAction === 'publish'} disabled={actionBusy} onClick={publish}>Publish</Button>}
+                {canPublish && editor.status === 'Published' && <Button danger icon={<CloseCircleOutlined />} disabled={actionBusy} onClick={() => setUnpublishId(editor.id)}>Unpublish</Button>}
+                {canPublish && (editor.status === 'Draft' || editor.status === 'Closed') && <Button data-testid="job-posting-publish-button" type="primary" icon={<RocketOutlined />} loading={actionBusy && !!quickPublishTarget} disabled={actionBusy} onClick={publish}>Publish</Button>}
                 {canDelete && editor.id > 0 && <Popconfirm title="Delete this job posting?" description="Delete linked applications first. This cannot be undone." okText="Delete" okButtonProps={{ danger: true }} onConfirm={async () => { const response = await deleteRecruitmentJobPosting(editor.id); if (response.ok) { setEditor(null); await loadClient(clientId) } }}><Button danger icon={<DeleteOutlined />}>Delete</Button></Popconfirm>}
               </Space>
             </div>
             {actionFeedback && <Alert data-testid="job-posting-action-feedback" style={{ marginBottom: 12 }} closable showIcon type={actionFeedback.type} message={actionFeedback.message} description={actionFeedback.description} onClose={() => setActionFeedback(null)} />}
-            {editor.id > 0 && !editableStatuses.has(editor.status) && <Alert className="jd-readonly-alert" type="info" showIcon message="Published details are locked" description="Close this posting and create a new posting if the approved JD, form or schedule must change." />}
+            {editor.id > 0 && !editableStatuses.has(editor.status) && <Alert className="jd-readonly-alert" type="info" showIcon message="Published details are locked" description={editor.status === 'Closed' ? 'This posting is unpublished. You can publish it again or create a replacement.' : 'Unpublish this job and create a new posting if the approved JD, form or schedule must change.'} />}
             <div className="posting-automation-settings">
               <div className="posting-automation-heading"><strong>Application automation</strong><span>These settings apply only to candidates received for this job.</span></div>
               <AutomationToggle disabled={!canPublish} label="Auto run ATS" description="Score each parsed resume automatically and send ATS-qualified candidates to interview scheduling." checked={editor.autoRunAts} busy={actionBusy} onChange={value => void updateAutomationSetting('autoRunAts', value)} />
@@ -590,21 +573,23 @@ export default function RecruitmentJobPostingManager({ initialClientId = 0, clie
         </div>}
       </div>
     </Spin>
+    {unpublishTarget && <RecruitmentUnpublishDialog posting={unpublishTarget} busy={actionBusy} onBusyChange={setActionBusy}
+      onCancel={() => setUnpublishId(undefined)} onUnpublished={handleUnpublished} />}
     <Modal
+      centered
       width={720}
-      open={confirmationAction !== null}
-      title={confirmationAction === 'publish' ? 'Publish this job?' : 'Unpublish this job?'}
-      okText={confirmationAction === 'publish' ? 'Publish now' : 'Unpublish'}
-      okButtonProps={{ danger: confirmationAction === 'close' }}
+      open={!!quickPublishTarget}
+      title="Publish this job?"
+      okText="Publish now"
       confirmLoading={actionBusy}
       cancelButtonProps={{ disabled: actionBusy }}
       closable={!actionBusy}
       maskClosable={!actionBusy}
-      onCancel={() => { if (!actionBusy) { setConfirmationAction(null); setQuickPublishTarget(null); setConfirmationError('') } }}
-      onOk={() => void (confirmationAction === 'publish' ? confirmPublish() : confirmClose())}
+      onCancel={() => { if (!actionBusy) { setQuickPublishTarget(null); setConfirmationError('') } }}
+      onOk={() => void confirmPublish()}
     >
       <Space direction="vertical" size={12} style={{ width: '100%' }}>
-        {confirmationAction === 'publish' && quickPublishTarget ? <Form layout="vertical">
+        {quickPublishTarget && <Form layout="vertical">
           <Row gutter={12}>
             <Col xs={24} md={12}><Form.Item label="Opens at"><DatePicker showTime style={{ width: '100%' }} value={quickPublishTarget.opensAtUtc ? dayjs(quickPublishTarget.opensAtUtc) : null} onChange={value => setQuickPublishTarget(current => current ? { ...current, opensAtUtc: value?.toISOString() ?? null } : current)} /></Form.Item></Col>
             <Col xs={24} md={12}><Form.Item label="Closes at"><DatePicker showTime style={{ width: '100%' }} value={quickPublishTarget.closesAtUtc ? dayjs(quickPublishTarget.closesAtUtc) : null} onChange={value => setQuickPublishTarget(current => current ? { ...current, closesAtUtc: value?.toISOString() ?? null } : current)} /></Form.Item></Col>
@@ -615,8 +600,8 @@ export default function RecruitmentJobPostingManager({ initialClientId = 0, clie
               {onManageCandidateForms && <Button icon={<FormOutlined />} onClick={onManageCandidateForms}>Create / manage</Button>}
             </div>
           </Form.Item>
-        </Form> : <Typography.Text>The public careers link will stop accepting new applications. Existing candidate and pipeline records remain available.</Typography.Text>}
-        {actionBusy && <Alert showIcon type="info" message={confirmationAction === 'publish' ? 'Publishing job posting...' : 'Unpublishing job posting...'} description="Please wait for the server response." />}
+        </Form>}
+        {actionBusy && <Alert showIcon type="info" message="Publishing job posting..." description="Please wait for the server response." />}
         {confirmationError && <Alert data-testid="job-posting-confirmation-error" showIcon type="error" message="The action could not be completed" description={confirmationError} />}
       </Space>
     </Modal>
