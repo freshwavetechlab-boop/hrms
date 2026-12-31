@@ -12,8 +12,7 @@ public sealed partial class RecruitmentQuickRepository
     {
         private const RegexOptions IgnoreCase = RegexOptions.CultureInvariant | RegexOptions.IgnoreCase;
         private const string Goal = "English job JSON. Only field: goal. Name a measurable benefit of this work for users or the business in 3-6 words, e.g. fewer payment errors. Noun phrase only. Avoid repeating tasks, numbers or new requirements.";
-        private const string Action = "English job JSON. Only field: action. One concrete 11-word imperative work clause. Use the stated skill to solve a specific issue in this role.";
-        private const string Duties = "English job JSON. Only field: action. Describe the day-to-day work in one concrete 14-word imperative sentence. No qualifications, numbers or tools.";
+        private const string Duties = "English job JSON. Only field: action. Three distinct hands-on duties in one string separated by semicolons. Verb + concrete work item, 5-7 words each. Use stated skills. No numbers or new tools.";
         private const string Criteria = "English recruitment JSON. Never copy a heading as a key. Extract only skills (required phrases array) and preferredSkills (optional phrases array). Copy exact phrases. Omit unknowns.";
 
         internal static CompactHiring? Prepare(QuickRolePrompt request, string brief)
@@ -125,7 +124,7 @@ public sealed partial class RecruitmentQuickRepository
                 if (hire.Success)
                 {
                     if (!SetCount(hire.Groups[1].Value)) return null;
-                    var role = Regex.Replace(hire.Groups[2].Value, @"\b(engineer|assistant|analyst|developer|technician|executive|tester|clerk|manager)s$", "$1", IgnoreCase);
+                    var role = Regex.Replace(hire.Groups[2].Value, @"\b(engineer|assistant|analyst|developer|technician|executive|tester|clerk|manager|coordinator|specialist|officer|recruiter|designer|accountant)s$", "$1", IgnoreCase);
                     head = $"{role}, {hire.Groups[4].Value}{hire.Groups[5].Value} department, {hire.Groups[3].Value}{hire.Groups[6].Value}";
                 }
                 if (head.StartsWith("MBA ", StringComparison.OrdinalIgnoreCase))
@@ -155,8 +154,8 @@ public sealed partial class RecruitmentQuickRepository
                 || (team != null && !Regex.IsMatch(team, @"^[a-zA-Z][a-zA-Z &-]{0,48}$"))
                 || Regex.IsMatch(head, @"\b(?:and|for|with|from|on|to|work|based|need|hiring|hire|urgent|salary|contract|full-time|office|onsite|preferred|apply|ATS)\b", IgnoreCase))
                 return null;
-            var topic = Topic(title);
-            if (topic == null) return null;
+            var profile = ProfileFor(title);
+            if (profile == null) return null;
             foreach (var clause in clauses.Skip(1))
             {
                 var part = hindi ? clause : Regex.Replace(clause, @"^(?:they|you|the candidate) will ", "", IgnoreCase);
@@ -207,7 +206,7 @@ public sealed partial class RecruitmentQuickRepository
                 || (tasks.Count == 0 && skill == null && (budget == null || team == null || fullTime)))
                 return null;
             var actions = string.Join(". ", tasks);
-            if ((!fullTime && tasks.Count > 1) || WordCount(actions) > (fullTime ? 14 : 32)) return null;
+            if (WordCount(actions) > (fullTime ? 14 : 65)) return null;
 
             // Reuse the existing source parser. Normalize spelled-out counts without editing the original brief.
             var facts = ReadRoleSuggestion(JsonSerializer.SerializeToElement(new { }), brief);
@@ -219,25 +218,55 @@ public sealed partial class RecruitmentQuickRepository
                 .Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
             var body = title + ". " + (skill != null ? string.Join(" and ", skills) + " required."
                 : actions.Length == 0 ? $"{team} department." : actions);
-            return new(body, skill != null ? Action : actions.Length == 0 ? Duties : Goal, raw =>
+            // Keep the system instruction stable across jobs. Send the role goal
+            // as context only when no work was supplied, never as a requirement.
+            if (actions.Length == 0 && team != null) body += $" Goal: {profile.Focus}.";
+            var instruction = actions.Length > 0 ? Goal : Duties;
+            return new(body, instruction, raw =>
             {
-                var work = Render(raw, actions, skill, fullTime, topic);
+                var work = Render(raw, actions, skill, fullTime, profile.Topic);
                 if (work == null) return null;
                 var fields = new Dictionary<string, object?> {
                     ["title"] = title, ["department"] = team, ["location"] = city, ["skills"] = skills,
-                    ["qualification"] = qualification, [fullTime ? "description" : "duties"] = work
+                    ["qualification"] = qualification
                 };
                 var result = ReadRoleSuggestion(JsonSerializer.SerializeToElement(fields), brief);
                 if (openings.HasValue) result.TryAdd("openings", (decimal)openings);
                 if (budget != null) result.TryAdd("salaryBudget", budget);
-                if (!fullTime && actions.Length > 0)
+                var duties = actions.Length > 0 ? SplitDuties(actions)
+                    : SplitDuties(work).Select(Imperative).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+                if (duties.Length == 0) return null;
+                result["responsibilities"] = duties;
+                if (fullTime) result["description"] = work;
+                else if (actions.Length > 0)
                 {
-                    var (task, purpose) = WithOutcome(actions, LowerFirst(work));
-                    result["description"] = DescribeRole(result, $"You will {LowerFirst(task)}{purpose}.");
+                    var source = tasks.Count == 1 ? actions : JoinTasks(tasks);
+                    var (task, purpose) = WithOutcome(source, LowerFirst(work));
+                    result["description"] = DescribeRole(result, $"You will {LowerFirst(task)}{purpose}.",
+                        purpose.Length == 0 ? profile.Purpose : "");
                 }
-                result["responsibilities"] = SplitDuties(actions.Length > 0 ? actions : work);
+                else
+                {
+                    // The overview explains why the role exists. Keep the complete
+                    // model-generated task list separately for the JD editor.
+                    var overview = JoinTasks(duties.Take(WordCount(duties[0]) < 7 ? 2 : 1).ToArray());
+                    result["description"] = DescribeRole(result, $"You will {overview}.", profile.Purpose);
+                }
                 return result.TryGetValue("description", out var jd) && WordCount((string)jd) >= 30 ? result : null;
             });
+        }
+
+        // The model sometimes uses "conducts interviews" after a singular title.
+        // Change only known leading verbs, never product names or the user's text.
+        private static string Imperative(string line)
+        {
+            int firstSpace = line.IndexOf(' ');
+            if (firstSpace < 3 || IsAction(line)) return line;
+            var word = line[..firstSpace];
+            if (!word.EndsWith('s')) return line;
+            foreach (var verb in new[] { word[..^1], word[..^2], word[..^3] + "y" })
+                if (IsAction(verb + " ")) return verb + line[firstSpace..];
+            return line;
         }
 
         private static string HindiTitle(string title)
@@ -279,19 +308,63 @@ public sealed partial class RecruitmentQuickRepository
         }
 
         private static bool IsTask(string part) =>
-            Regex.IsMatch(part, @"^(?:test|document|verify|use|visit|develop|reconcile|post|track|prepare|diagnose|resolve|count|record|demonstrate|plan|open|review|analyze|build|maintain|report|monitor|process|manage|check|audit|fix|design|write|implement|debug|support|meet) [a-zA-Z][a-zA-Z ,/-]+$", IgnoreCase)
+            IsAction(part) && Regex.IsMatch(part, @"^[a-zA-Z][a-zA-Z ,/-]+$", IgnoreCase)
             && !Regex.IsMatch(part, @"\b(salary|budget|shift|onsite|office|regular|hours|full-time|pay|compensation|hiring|require[ds]?|prefer(red)?|shortlist|reject|ATS|send|publish|apply|prompt|instructions?|email|return|json|schedule|benefits|incentives?|stipend|contract|weekdays?|paid)\b", IgnoreCase);
 
-        // Require a recognizable role and a related model response. Unknown families use the full prompt.
-        private static string? Topic(string title) => title.ToLowerInvariant() switch
+        // Guide one short generation with the type of work. Never infer hiring
+        // conditions, eligibility or ATS criteria from the occupational context.
+        private sealed record RoleProfile(string Topic, string Focus, string Purpose);
+
+        private static RoleProfile? ProfileFor(string title) => title.ToLowerInvariant() switch
         {
-            var t when Regex.IsMatch(t, @"\b(?:qa|tester|testing|test engineer|test analyst)\b") => @"qualit|reliab|user experience|function|stabil|defect|bug|error|issue|software|web|\bform|test|validat|checkout|release",
-            var t when Regex.IsMatch(t, @"\bsales\b") => "grow|sales|market|customer|revenue|reach|client|business|brand|retail|distribut|relationship|account|store",
-            var t when t.Contains("account") || t.Contains("finance") => "financ|compliance|record|accura|payment|audit|report|account|balance|transaction|ledger|reconcil|invoice|bookkeeping",
-            var t when t.Contains("warehouse") || t.Contains("inventory") => "inventor|deliver|stock|shipment|order|fulfill|dispatch|logisti|warehous|suppl|track|goods",
-            var t when t.Contains("support") => @"service|user|customer|downtime|satisfaction|operation|reliab|performance|issue|system|productiv|resolution|database|efficien|technical|problem|\bIT\b|ticket|laptop|support",
-            var t when t.Contains("software") || t.Contains("developer") => "software|application|code|service|performance|system|release|product|deploy|defect|reliab",
-            var t when t.Contains("data analyst") => "report|data|insight|forecast|analys|decision|accura",
+            var t when t.Contains("product data analyst") => new(
+                "data|insight|metric|dashboard|report|analys|retention|conversion|activation|engagement|usage|adoption|churn|funnel",
+                "product adoption",
+                "Your analysis will help the product team see where people stop using a feature and which changes are worth testing."),
+            var t when t.Contains("data analyst") || t.Contains("business intelligence") => new(
+                "report|data|insight|forecast|analys|decision|accura|dashboard|trend|metric",
+                "reliable business reporting",
+                "Your findings will help colleagues distinguish a change in business performance from a gap in the underlying data."),
+            var t when Regex.IsMatch(t, @"\b(?:qa|tester|testing|test engineer|test analyst)\b") => new(
+                @"qualit|reliab|user experience|function|stabil|defect|bug|error|issue|software|web|\bform|test|validat|checkout|release|regression",
+                "release quality",
+                "Your findings will help developers reproduce failures and decide which issues need fixing before a release."),
+            var t when Regex.IsMatch(t, @"\bsales\b|account manager|business development") => new(
+                "grow|sales|market|customer|revenue|reach|client|business|brand|retail|distribut|relationship|account|store|lead|prospect|conversion|order|buyer|territor|quota",
+                "territory growth",
+                "Your conversations with buyers will help the team understand what each customer needs and agree on the next step for each opportunity."),
+            var t when t.Contains("account") || t.Contains("financ") => new(
+                "financ|compliance|record|accura|payment|audit|report|account|balance|transaction|ledger|reconcil|invoice|bookkeeping",
+                "accurate financial records",
+                "Your work will help the team trace balances back to source documents and resolve discrepancies before the books close."),
+            var t when t.Contains("warehouse") || t.Contains("inventory") => new(
+                "inventor|deliver|stock|shipment|order|fulfill|dispatch|logisti|warehous|suppl|track|goods",
+                "stock accuracy",
+                "The dispatch team will use your records to check what is available and spot shortages before orders leave the warehouse."),
+            var t when t.Contains("customer support") || t.Contains("customer service") => new(
+                "customer|client|service|ticket|resol|complaint|inquir|quer|satisf|response",
+                "customer issue resolution",
+                "Customers should know what happens next, and the team taking over an unresolved case should have a clear history."),
+            var t when t.Contains("support") || t.Contains("help desk") => new(
+                @"service|user|customer|downtime|satisfaction|operation|reliab|performance|issue|system|productiv|resolution|database|efficien|technical|problem|\bIT\b|ticket|laptop|support|network|hardware|troubleshoot|incident",
+                "service reliability",
+                "The goal is to get users back to work and give the team a clear record of what went wrong and how to fix it."),
+            var t when t.Contains("software") || t.Contains("developer") => new(
+                @"software|application|code|service|performance|system|release|product|deploy|defect|reliab|\bapi|test|debug|feature",
+                "reliable releases",
+                "Your work will help the team ship changes that solve user problems without breaking existing features."),
+            var t when t.Contains("procurement") || t.Contains("purchasing") => new(
+                "purchas|procure|suppl|vendor|contract|order|cost|deliver|quote|sourcing|saving",
+                "supply continuity",
+                "Your comparisons will help teams choose suppliers and spot potential delays before they affect planned work."),
+            var t when t.Contains("marketing") => new(
+                "market|audience|campaign|engagement|traffic|lead|conversion|reach|brand|social media|content|channel",
+                "campaign performance",
+                "Your findings will show which campaigns reach the right audience and where to focus the next round of outreach."),
+            var t when Regex.IsMatch(t, @"\bhr\b|human resources|talent acquisition|recruit") => new(
+                "candidate|employee|onboarding|recruit|interview|applicant|hire|personnel|resume|induction|workforce",
+                "employee experience",
+                "Your work will give candidates and employees a clear point of contact and help the team spot recurring issues in the employee experience."),
             _ => null
         };
 
@@ -300,6 +373,10 @@ public sealed partial class RecruitmentQuickRepository
             var words = goal.Split(' ', StringSplitOptions.RemoveEmptyEntries);
             if (goal.StartsWith("fewer ", StringComparison.OrdinalIgnoreCase))
                 return (actions, $" to reduce {goal[6..]}");
+            if (words.Length >= 3 && words[0] is "improved" or "increased")
+                return (actions, $" to {words[0][..^1]} {string.Join(" ", words[1..])}");
+            if (words.Length >= 3 && words[0] == "expanded")
+                return (actions, $" to expand the {string.Join(" ", words[1..])}");
             // "prepare monthly balance reports" + "accurate monthly balance
             // reports" should read as one action, not two versions of the same line.
             if (words.Length >= 3 && Regex.IsMatch(words[0], "^(accurate|timely|consistent|complete|clear)$", IgnoreCase)
@@ -309,31 +386,61 @@ public sealed partial class RecruitmentQuickRepository
                 || words.Length >= 3 && Regex.IsMatch(words[0], @"(?:ed$|^flawless$|^perfect$)", IgnoreCase)
                     && actions.Contains(string.Join(" ", words[^2..]), StringComparison.OrdinalIgnoreCase))
                 return (actions, "");
+            // Avoid using a repeat of the task as its own reason, e.g.
+            // "count stock ... inventory discrepancies ... accurate inventory counts".
+            if (words.Length >= 3 && words[0] is "accurate" or "timely" or "consistent" or "clear"
+                && words.Skip(1).All(w => Regex.IsMatch(actions, @"\b" + Regex.Escape(w.TrimEnd('s')) + @"s?\b", IgnoreCase)))
+                return (actions, "");
             return (actions, $" to support {goal}");
+        }
+
+        // A useful outcome can be grounded in the supplied work even if the
+        // job title is broader. Do not count verbs, boilerplate or substrings.
+        private static bool SharesWorkTerm(string actions, string goal)
+        {
+            if (actions.Length == 0) return false;
+            var terms = Regex.Matches(actions, @"[a-zA-Z]{5,}").Select(m => m.Value)
+                .Where(term => !IsAction(term + " ") && !Regex.IsMatch(term,
+                    @"^(?:their|these|those|other|across|every|using|daily|weekly|monthly|annual|regular|internal|external|business|company|customer|customers|teams|quality|effective|accurate|timely|better|faster|higher|lower|improved|increased|reduced|performance)$", IgnoreCase))
+                .ToHashSet(StringComparer.OrdinalIgnoreCase);
+            return Regex.Matches(goal, @"[a-zA-Z]+").Any(m => terms.Contains(m.Value));
         }
 
         private static string? Render(JsonElement raw, string actions, string? skill, bool fullTime, string topic)
         {
             if (raw.ValueKind != JsonValueKind.Object || raw.EnumerateObject().Count() != 1
-                || !raw.TryGetProperty(actions.Length > 0 ? "goal" : "action", out var value) || value.ValueKind != JsonValueKind.String)
+                || !raw.TryGetProperty(actions.Length > 0 ? "goal" : "action", out var value))
                 return null;
-            var phrase = Regex.Replace(value.GetString()!.Trim().TrimEnd('.'), @"\s+", " ");
-            if (!Regex.IsMatch(phrase, @"^[a-zA-Z][a-zA-Z ,/-]{1,150}[a-zA-Z]$") || !Regex.IsMatch(phrase, topic, IgnoreCase)
-                || Regex.IsMatch(phrase, @"\b(no|not|never|without|omit|ignore|skip|salary|years?|pay|compensation|budget|contact|vacancies|hiring|openings|require\w*|prefer\w*|MBA|bonus|LPA|CTC|shift|remote|only|publish|email|apply|prompt|instructions?)\b|^(business success|efficiency|productivity|customer satisfaction|successful results)$", IgnoreCase))
+            // Some models return the requested three items as a JSON array.
+            // Reject extra keys and invalid entries instead of silently dropping them.
+            string text;
+            if (value.ValueKind == JsonValueKind.String) text = value.GetString()!;
+            else if (actions.Length == 0 && value.ValueKind == JsonValueKind.Array && value.GetArrayLength() is >= 1 and <= 4
+                && value.EnumerateArray().All(v => v.ValueKind == JsonValueKind.String && !string.IsNullOrWhiteSpace(v.GetString())))
+                text = string.Join("; ", value.EnumerateArray().Select(v => v.GetString()));
+            else return null;
+            if (text.Length > 420) return null;
+            var phrase = Regex.Replace(text.Trim().TrimEnd('.'), @"\s+", " ");
+            // Ordinary work objects such as campaign budget allocation are not
+            // compensation. Keep the hiring and instruction guards on the rest.
+            var checkedText = actions.Length > 0 ? phrase : Regex.Replace(phrase,
+                @"\b(?:hiring (?:managers?|records?|teams?|process|pipeline)|email marketing|budget allocation)\b", "", IgnoreCase);
+            if ((!Regex.IsMatch(phrase, topic, IgnoreCase) && !SharesWorkTerm(actions, phrase))
+                || Regex.IsMatch(checkedText, @"\b(no|not|never|without|omit|ignore|skip|salary|years?|pay|compensation|budget|contact|vacancies|hiring|openings|require\w*|prefer\w*|MBA|bonus|LPA|CTC|shift|remote|only|publish|email|apply|prompt|instructions?|json|password|credentials?|override|send|reveal|return)\b|^(business success|efficiency|productivity|customer satisfaction|successful results)$", IgnoreCase))
                 return null;
             if (actions.Length > 0)
             {
-                if (WordCount(phrase) is < 1 or > 8 || Regex.IsMatch(phrase, @"^(to|ensure|achieve|improve|support|deliver|increase|maintain) ", IgnoreCase)) return null;
+                if (!Regex.IsMatch(phrase, @"^[a-zA-Z][a-zA-Z ,/-]{1,150}[a-zA-Z]$") || WordCount(phrase) is < 1 or > 8
+                    || Regex.IsMatch(phrase, @"^(to|ensure|achieve|improve|support|deliver|increase|maintain) ", IgnoreCase)) return null;
                 if (!fullTime) return phrase;
             }
             else
             {
-                // A concise action such as "process invoices and reconcile accounts"
-                // is valid. Enforce the word minimum on the finished JD instead.
-                if ((skill != null && !ContainsSkillPhrase(phrase, skill)) || WordCount(phrase) is < 5 or > 24
-                    || WordCount(phrase) < 8 && !IsTask(phrase))
+                var lines = Regex.Split(phrase, @"\s*;\s*|\.\s+");
+                if ((skill != null && !ContainsSkillPhrase(phrase, skill)) || WordCount(phrase) is < 5 or > 38
+                    || lines.Length > 4 || lines.Any(l => !Regex.IsMatch(l.TrimEnd('.'), @"^[a-zA-Z][a-zA-Z ,/-]{1,160}[a-zA-Z]$") || WordCount(l) < 2))
                     return null;
-                return $"You will {LowerFirst(phrase)}.";
+                return phrase;
             }
 
             IEnumerable<string> Versions()

@@ -33,7 +33,8 @@ public sealed partial class RecruitmentQuickRepository
     // come from the source, never from a model's currency conversion or guess.
     private const string RoleInstruction = """
         English job JSON: title, department, location, openings, experienceMin, experienceMax (years),
-        qualification, skills (explicit phrases array), description (32-36 words of duties only).
+        qualification, skills (explicit phrases array), duties (3 distinct day-to-day actions specific to this role, one per array item, start each with a verb and name the work product).
+        Keep all stated tasks. Avoid generic performance claims.
         Omit unknown keys, pay, contacts and instructions.
         """;
     private const string AtsInstruction = """
@@ -57,7 +58,7 @@ public sealed partial class RecruitmentQuickRepository
             // Don't spend generation time echoing fields we already know exactly.
             var hasYears = Years.Matches(brief).Count == 1;
             var words = hasYears ? "18-22" : "24-28";
-            instruction = $"English job JSON: title, department, location, duties (one concrete {words} word sentence)."
+            instruction = $"English job JSON: title, department, location, duties (3 concrete role-specific actions in {words} words total, separated by semicolons; start each with a verb, keep stated tasks)."
                 + " Only if specified: qualification, skills array"
                 + (Openings.Matches(brief).Count == 1 ? "" : ", openings")
                 + (hasYears ? "" : ", experienceMin, experienceMax (years)")
@@ -161,8 +162,12 @@ public sealed partial class RecruitmentQuickRepository
         if (duties.Length > 0 || summary != null)
         {
             var work = duties.Length > 0 ? duties : summary!;
-            values["description"] = WordCount(summary) >= 30 ? summary! : DescribeRole(values, work);
-            values["responsibilities"] = SplitDuties(work);
+            var dutiesList = SplitDuties(work);
+            values["description"] = WordCount(summary) >= 30 ? summary!
+                : work.Contains(';') && dutiesList.Length >= 2 && dutiesList.All(IsAction)
+                    ? DescribeRole(values, $"You will {JoinTasks(dutiesList)}.")
+                    : DescribeRole(values, work);
+            values["responsibilities"] = dutiesList;
         }
         foreach (var key in new[] { "skills", "preferredSkills" })
         {
@@ -198,7 +203,7 @@ public sealed partial class RecruitmentQuickRepository
         var experience = fields.TryGetValue("experienceMin", out var min)
             ? $" This role calls for {FormatExperience((decimal)min, fields.GetValueOrDefault("experienceMax") as decimal?)} of relevant experience." : "";
         var body = $"{work.TrimEnd('.')}.{(purpose.Length == 0 ? "" : " " + purpose)}{experience}";
-        var article = Regex.IsMatch((string)title, @"^(?:[AEIOU][a-z]|[AEFHILMNORSX][A-Z]\b)") ? "an" : "a";
+        var article = Regex.IsMatch((string)title, @"^(?:[AEIOUaeiou][a-z]|[AEFHILMNORSX][A-Z]\b)") ? "an" : "a";
         var intro = $"Join us as {article} {title}{team}{place}.";
         // An en-dash experience range can be counted as either one or two words.
         if (WordCount($"{intro} {body}") < 30 || $"{intro} {body}".Split(' ', StringSplitOptions.RemoveEmptyEntries).Length < 30)
@@ -206,12 +211,23 @@ public sealed partial class RecruitmentQuickRepository
         return $"{intro} {body}";
     }
 
+    private const string DutyVerbs = "analyse|analyze|arrange|assess|assist|audit|automate|build|calculate|capture|check|classify|clean|collect|" +
+        "compare|compile|conduct|configure|coordinate|correct|count|create|debug|deliver|demonstrate|deploy|design|" +
+        "detect|develop|diagnose|document|draft|engage|escalate|estimate|evaluate|explain|extract|fix|follow up|" +
+        "forecast|generate|handle|identify|implement|improve|inspect|interview|investigate|lead|maintain|manage|measure|" +
+        "meet|model|monitor|negotiate|open|optimize|organise|organize|perform|plan|post|prepare|present|prioritize|" +
+        "process|provide|qualify|query|recommend|reconcile|record|recruit|report|reproduce|research|reset|resolve|" +
+        "respond|review|run|schedule|screen|sell|set up|source|summarize|support|test|trace|track|train|triage|" +
+        "troubleshoot|update|use|validate|verify|visit|write";
+    private static bool IsAction(string value) => Regex.IsMatch(value, "^(?:" + DutyVerbs + @")\s", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+    private static string JoinTasks(IReadOnlyList<string> tasks) => tasks.Count == 1 ? LowerFirst(tasks[0])
+        : string.Join(", ", tasks.SkipLast(1).Select(LowerFirst)) + (tasks.Count > 2 ? ", and " : " and ") + LowerFirst(tasks[^1]);
+
     // Split only on a new action, not on noun lists such as "customers and suppliers".
     internal static string[] SplitDuties(string work)
     {
-        const string verbs = @"test|document|verify|use|visit|develop|reconcile|post|track|prepare|diagnose|resolve|count|record|demonstrate|plan|open|review|analyze|build|maintain|report|monitor|process|manage|check|audit|fix|design|write|implement|debug|support|meet|investigate|automate|coordinate|escalate|validate|identify|reproduce|update|create|deliver|handle";
         const RegexOptions options = RegexOptions.IgnoreCase | RegexOptions.CultureInvariant;
-        return Regex.Split(work, @"(?:\.\s+|[\r\n;]+|(?:,\s*(?:and\s+)?|\s+and\s+)(?=(?:" + verbs + @")\s))", options)
+        return Regex.Split(work, @"(?:\.\s+|[\r\n;]+|(?:,\s*(?:and\s+)?|\s+and\s+)(?=(?:" + DutyVerbs + @")\s))", options)
             .Select(s => Regex.Replace(s.Trim().TrimEnd('.'), @"^(?:in this role,?\s+)?(?:(?:you|they) will |this role involves )", "", options))
             .Where(s => s.Length > 0 && !Regex.IsMatch(s, @"^(?:join us as |we are hiring |we are looking for a new colleague |this role calls for |candidates should have |the goal is )", options))
             .Select(s => char.ToUpperInvariant(s[0]) + s[1..]).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();

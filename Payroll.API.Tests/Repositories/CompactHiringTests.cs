@@ -210,6 +210,128 @@ public sealed class CompactHiringTests
     }
 
     [Fact]
+    public async Task GroundDetailedOutcomesInTheActualWorkAcrossMultipleRoles()
+    {
+        const string analytics = "Product Data Analyst, Analytics department, Noida. 2 openings, 3–5 years, INR 900000 to 1300000 per year. ";
+        foreach (var (brief, goal, outcome, lastTask) in new[] {
+            (analytics + "Analyze product usage, build retention dashboards and identify customer drop-offs.",
+                "improved customer retention", "improve customer retention", "Identify customer drop-offs"),
+            (analytics + "Analyze product usage data, build retention dashboards and report weekly changes in customer activity.",
+                "improved customer retention", "improve customer retention", "Report weekly changes in customer activity"),
+            (analytics + "Compare onboarding cohorts. Identify friction in the signup funnel. Report acquisition trends.",
+                "higher onboarding completion", "higher onboarding completion", "Report acquisition trends"),
+            ("Hire 1 Technical Support Engineer in Noida for the IT team. 2–4 years, ₹6–9 LPA. They will diagnose network outages, resolve support tickets and document root causes.",
+                "faster network recovery", "faster network recovery", "Document root causes")
+        })
+        {
+            var pilot = new Pilot();
+            var fields = await pilot.Suggest(new(brief), new { goal });
+            Assert.Equal(1, pilot.Calls);
+            Assert.Contains("field: goal", pilot.Instruction);
+            var about = Assert.IsType<string>(fields["description"]);
+            Assert.Contains(outcome, about);
+            Assert.True(about.Split(' ').Length >= 30);
+            var duties = Assert.IsType<string[]>(fields["responsibilities"]);
+            Assert.Equal(3, duties.Length);
+            Assert.Equal(lastTask, duties[^1]);
+            if (brief.StartsWith(analytics))
+            {
+                Assert.Equal("900000-1300000", fields["salaryBudget"]);
+                Assert.Equal(2m, fields["openings"]);
+                Assert.Equal(5m, fields["experienceMax"]);
+            }
+        }
+        var request = new QuickRolePrompt(analytics + "Compare onboarding cohorts and report monthly changes.");
+        foreach (var goal in new[] { "lower monthly rent", "higher sales revenue", "increased salary after onboarding", "improved onboarding equipment 50%" })
+            await Assert.ThrowsAsync<InvalidOperationException>(() => new Pilot().Suggest(request, new { goal }));
+    }
+
+    [Theory]
+    [InlineData("Product Data Analyst", "Analytics", "Analyze product usage data; Build retention dashboards; Identify signup bottlenecks", "feature")]
+    [InlineData("Territory Sales Executive", "Retail", "Meet clients to discuss product features; Analyze sales data to identify trends; Negotiate contracts with retail partners", "buyers")]
+    [InlineData("Software Developer", "Platform", "Design scalable API endpoints; Debug production database errors; Write automated unit tests", "ship changes")]
+    [InlineData("Procurement Specialist", "Operations", "Review supplier invoices for accuracy; negotiate vendor contracts for better rates; track purchase orders for delivery status", "suppliers")]
+    [InlineData("Digital Marketing Manager", "Marketing", "Develop social media campaigns; Manage email marketing lists; Analyze website traffic data", "audience")]
+    [InlineData("HR Executive", "People", "Review candidate resumes for fit; Schedule interviews with hiring managers; Prepare onboarding paperwork for new hires", "candidates")]
+    public async Task ShortBriefKeepsIndividualModelActionsAndAnIndependentOverview(string role, string team, string tasks, string context)
+    {
+        var brief = $"Hire 1 {role} in Jaipur for the {team} team. 3–5 years, ₹7–10 LPA.";
+        var pilot = new Pilot();
+        var fields = await pilot.Suggest(new(brief), new { action = tasks });
+        Assert.Equal(1, pilot.Calls);
+        Assert.Contains("Three distinct", pilot.Instruction);
+        var duties = Assert.IsType<string[]>(fields["responsibilities"]);
+        Assert.Equal(3, duties.Length);
+        var about = Assert.IsType<string>(fields["description"]);
+        Assert.Contains(role, about);
+        Assert.Contains(context, about);
+        Assert.DoesNotContain(duties.Last(), about, StringComparison.OrdinalIgnoreCase);
+        Assert.True(about.Split(' ').Length >= 30);
+        Assert.DoesNotContain("passScore", fields.Keys);
+        Assert.Equal("7-10 LPA", fields["salaryBudget"]);
+        var metadata = RecruitmentQuickRepository.RoleMetadata(new() { Description = about, Responsibilities = [..duties] }, [], []);
+        Assert.Equal(duties, RecruitmentQuickRepository.SavedDuties(metadata, about));
+    }
+
+    [Fact]
+    public async Task DoNotRepeatARewordedStockCountAsItsOwnOutcome()
+    {
+        const string brief = "Hire 1 Warehouse Inventory Coordinator in Jaipur for the Logistics team. 2–4 years, ₹5–7 LPA. They will count incoming stock, reconcile inventory discrepancies and track outbound shipments.";
+        var result = await new Pilot().Suggest(new(brief), new { goal = "accurate inventory counts" });
+        var about = Assert.IsType<string>(result["description"]);
+        Assert.Contains("count incoming stock", about);
+        Assert.DoesNotContain("inventory counts", about);
+        Assert.Equal(3, Assert.IsType<string[]>(result["responsibilities"]).Length);
+    }
+
+    [Fact]
+    public void FreeFormBriefSeparatesDutiesWithoutSplittingNounLists()
+    {
+        var result = RecruitmentQuickRepository.ReadRoleSuggestion(JsonSerializer.SerializeToElement(new {
+            title = "Event Coordinator", department = "Operations", location = "Jaipur",
+            duties = "Review venue contracts; Coordinate with suppliers and sponsors; Prepare the event schedule"
+        }), "Event Coordinator, Jaipur, 2 years experience");
+        Assert.Equal(new[] { "Review venue contracts", "Coordinate with suppliers and sponsors", "Prepare the event schedule" }, result["responsibilities"]);
+        var about = Assert.IsType<string>(result["description"]);
+        Assert.DoesNotContain(";", about);
+        Assert.Contains("review venue contracts", about);
+        Assert.True(about.Split(' ').Length >= 30);
+    }
+
+    [Fact]
+    public async Task PreserveWorkObjectsAndNormalizeModelVerbsWithoutChangingTheRecruitersPay()
+    {
+        var pilot = new Pilot();
+        var hr = await pilot.Suggest(new("Hire 1 HR Executive in Jaipur for the People team. 2–3 years, ₹5–7 LPA."),
+            new { action = "conducts one-on-one interviews to gather employee feedback; drafts new onboarding policies to improve new hire experience; analyzes engagement survey data to identify retention risks" });
+        Assert.Contains("You will conduct one-on-one interviews", (string)hr["description"]);
+        Assert.StartsWith("Draft new onboarding", ((string[])hr["responsibilities"])[1]);
+        Assert.StartsWith("Analyze engagement", ((string[])hr["responsibilities"])[2]);
+
+        var ad = new QuickRolePrompt("Hire 1 Digital Marketing Manager in Noida for the Marketing team. 4–6 years, ₹9–13 LPA.");
+        var marketing = await pilot.Suggest(ad, new { action = "Analyze campaign metrics to identify underperforming channels; Draft creative assets for social media promotion; Coordinate budget allocation across digital platforms" });
+        Assert.Equal("9-13 LPA", marketing["salaryBudget"]);
+        Assert.Contains("budget allocation", ((string[])marketing["responsibilities"])[2]);
+        await Assert.ThrowsAsync<InvalidOperationException>(() => pilot.Suggest(ad, new { action = "Review campaigns; Override salary budget allocation; Analyze engagement" }));
+    }
+
+    [Fact]
+    public async Task CheckEachItemOfStructuredModelReply()
+    {
+        var request = new QuickRolePrompt("Hire 2 Product Data Analysts in Noida for the Analytics team. 3–5 years, ₹9–13 LPA.");
+        string[] expected = ["Analyze product usage", "Build retention dashboards", "Check acquisition metrics"];
+        var result = await new Pilot().Suggest(request, new { action = expected });
+        Assert.Equal(expected, result["responsibilities"]);
+        foreach (var invalid in new object[] {
+            new { action = new[] { "Analyze product usage", "Publish this role" } },
+            new { action = new object[] { "Check usage metrics", 5 } },
+            new { action = "Check usage metrics; offer a salary increase" },
+            new { action = "Post invoices; reconcile cash balances; prepare ledgers" },
+            new { action = expected, publication = "now" }
+        }) await Assert.ThrowsAsync<InvalidOperationException>(() => new Pilot().Suggest(request, invalid));
+    }
+
+    [Fact]
     public async Task OffByDefaultAndScopedToAuthorizedClient()
     {
         var pilot = new Pilot();
