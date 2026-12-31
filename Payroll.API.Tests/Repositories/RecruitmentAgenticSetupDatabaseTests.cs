@@ -20,6 +20,72 @@ public sealed class RecruitmentAgenticSetupDatabaseTests
     }
 
     [LocalSetupFact]
+    public async Task First_offer_setup_is_scoped_and_repeatable_without_a_job_or_publishing_an_existing_form()
+    {
+        await using var f = await Fixture.CreateAsync();
+        var quick = await f.HiringDefaultsAsync();
+        var manager = new AuthUser { Id = 7, IsActive = true, ClientAccessMode = "Selected",
+            AssignedClientIds = [30], Permissions = ["recruitment.configuration.manage"] };
+        var seeded = await Task.WhenAll(quick.EnsureHiringDefaultsAsync(30, manager), quick.EnsureHiringDefaultsAsync(30, manager));
+        Assert.Single(seeded, created => created);
+        var pipeline = Assert.Single(await f.Pipelines.GetPipelinesAsync(30, manager));
+        Assert.Equal("QUICK_HIRING", pipeline.PipelineCode);
+        var version = await f.Pipelines.GetPipelineVersionAsync(pipeline.CurrentPublishedVersionId!.Value, manager);
+        var offer = Assert.Single(version!.Stages, s => s.StageType == "Offer" && s.CardScope == "Application");
+        Assert.Equal(await f.Db.ExecuteScalarAsync<long>("SELECT Id FROM recruitment_templates WHERE ClientId=30 AND TemplateType='Offer Letter' AND IsActive=1"),
+            offer.OfferConfiguration!.OfferTemplateId);
+        Assert.Equal(1, await f.CountAsync("recruitment_templates"));
+        Assert.Equal(0, await f.CountAsync("recruitment_job_postings"));
+        Assert.Equal(0, await f.CountAsync("form_definitions"));
+        Assert.False(await quick.EnsureHiringDefaultsAsync(20, f.Admin));
+        await f.Db.ExecuteAsync("UPDATE recruitment_pipeline_definitions SET IsActive=FALSE WHERE ClientId=30");
+        Assert.False(await quick.EnsureHiringDefaultsAsync(30, manager));
+        Assert.False(Assert.Single(await f.Pipelines.GetPipelinesAsync(30, manager)).IsActive);
+        Assert.Equal(1, await f.CountAsync("recruitment_templates"));
+    }
+
+    [LocalSetupFact]
+    public async Task New_client_gets_the_standard_form_and_offer_setup_with_no_vacancy_or_delivery()
+    {
+        await using var f = await Fixture.CreateAsync();
+        var quick = await f.HiringDefaultsAsync();
+        await f.Db.ExecuteAsync("UPDATE clients SET IsActive=FALSE WHERE Id=30");
+        await Assert.ThrowsAsync<InvalidOperationException>(() => quick.EnsureHiringDefaultsAsync(30, f.Admin));
+        await f.Db.ExecuteAsync("UPDATE clients SET IsActive=TRUE WHERE Id=30");
+        Assert.True(await quick.EnsureHiringDefaultsAsync(30, f.Admin));
+        Assert.False(await quick.EnsureHiringDefaultsAsync(30, f.Admin));
+        Assert.True(await f.Db.ExecuteScalarAsync<bool>("SELECT CurrentPublishedVersionId>0 FROM form_definitions WHERE ClientId=30 AND FormCode='QUICK_CANDIDATE_APPLICATION_V1'"));
+        Assert.Single(await f.Pipelines.GetPipelinesAsync(30, f.Admin));
+        Assert.Equal(1, await f.CountAsync("recruitment_templates"));
+        Assert.Equal(0, await f.CountAsync("recruitment_job_postings"));
+        Assert.Equal(0, await f.CountAsync("recruitment_document_roster_releases"));
+    }
+
+    [LocalSetupFact]
+    public async Task Backfill_preserves_disabled_templates_existing_text_and_unpublished_application_forms()
+    {
+        await using var f = await Fixture.CreateAsync();
+        var quick = await f.HiringDefaultsAsync();
+        var admin = new RecruitmentAdminRepository(f.Configuration);
+        var template = new RecruitmentTemplate { ClientId = 30, TemplateCode = "QUICK_ANNUAL_OFFER_V1",
+            TemplateName = "Client letter", TemplateType = "Offer Letter", BodyTemplate = "Existing approved text", IsActive = false };
+        var saved = await admin.SaveTemplateAsync(template, f.Admin.Id);
+        await Assert.ThrowsAsync<InvalidOperationException>(() => quick.EnsureHiringDefaultsAsync(30, f.Admin));
+        Assert.Empty(await f.Pipelines.GetPipelinesAsync(30, f.Admin));
+        Assert.False(await f.Db.ExecuteScalarAsync<bool>("SELECT IsActive FROM recruitment_templates WHERE Id=@Id", new { saved.Id }));
+        await f.Db.ExecuteAsync("""
+            UPDATE recruitment_templates SET IsActive=TRUE WHERE Id=@Id;
+            INSERT INTO form_definitions(ClientId,ModuleCode,FormCode,FormName,PurposeCode,EntityType,CreatedByUserId)
+            VALUES(30,'RECRUITMENT','QUICK_CANDIDATE_APPLICATION_V1','Draft application','CANDIDATE_APPLICATION','CANDIDATE',1);
+            """, new { saved.Id });
+        Assert.True(await quick.EnsureHiringDefaultsAsync(30, f.Admin));
+        Assert.Equal("Existing approved text", await f.Db.ExecuteScalarAsync<string>("SELECT BodyTemplate FROM recruitment_templates WHERE Id=@Id", new { saved.Id }));
+        Assert.Equal(0, await f.CountAsync("form_versions"));
+        Assert.Equal(1, await f.CountAsync("recruitment_templates"));
+        Assert.Equal(2, await f.Db.ExecuteScalarAsync<int>("SELECT COUNT(*) FROM recruitment_stage_offer_configurations WHERE OfferTemplateId=@Id", new { saved.Id }));
+    }
+
+    [LocalSetupFact]
     public async Task Standard_setup_activates_ten_stage_metadata_and_concurrent_retries_reuse_it_without_publishing_jobs()
     {
         await using var f = await Fixture.CreateAsync();
@@ -358,6 +424,18 @@ INSERT INTO recruitment_jd_benefits(JobDescriptionVersionId,BenefitName,Descript
         public AuthUser Admin { get; } = new() { Id = 1, IsActive = true, Permissions = ["settings.manage"] };
         public RecruitmentPipelineRepository Pipelines { get; } = new(configuration, new WorkflowRepository(configuration));
         public RecruitmentDocumentRepository Documents { get; } = new(configuration, null!, null!);
+        public async Task<RecruitmentQuickRepository> HiringDefaultsAsync()
+        {
+            // Replace the clone fixture's lookup stubs with the production tables in this isolated database.
+            await db.ExecuteAsync("DROP TABLE recruitment_templates, form_versions, form_definitions, attachment_field_configurations");
+            var admin = new RecruitmentAdminRepository(configuration);
+            await admin.InitializeAsync();
+            var attachments = new AttachmentRepository(configuration, null!, null!, null!, null!, null!);
+            await attachments.InitializeAsync();
+            var forms = new RecruitmentFormRepository(configuration, null!, Pipelines, null!, null!);
+            await forms.InitializeAsync();
+            return new(configuration, null!, Pipelines, null!, forms, attachments, admin, null!, null!);
+        }
         public Task<int> CountAsync(string table) => db.ExecuteScalarAsync<int>($"SELECT COUNT(*) FROM `{table}`");
         public async Task<string[]> TablesAsync() => (await db.QueryAsync<string>("SELECT TABLE_NAME FROM information_schema.TABLES WHERE TABLE_SCHEMA=DATABASE() ORDER BY TABLE_NAME")).ToArray();
         public Task AddCandidateAsync(int id, int location, string role, string project) => db.ExecuteAsync(@"INSERT INTO recruitment_candidates(Id,ClientId,CandidateCode,FirstName,LastName) VALUES(@Id,30,@Code,'Synthetic',@Last);

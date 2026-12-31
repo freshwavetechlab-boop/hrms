@@ -36,8 +36,8 @@ const published = { clientId: 55, pipelineCode: 'ICMR', isActive: true, currentP
 const quick = { ...published, pipelineCode: 'QUICK_HIRING', currentPublishedVersionId: 20 }
 const mapping = { clientId: 55, stageConfigurationId: 17, templateId: 82, templateName: 'ICMR contract', layout: true }
 
-async function picker(pipelines) {
-  const reads = [], saves = [], slots = []
+async function picker(pipelines, options = {}) {
+  const reads = [], saves = [], slots = [], defaults = []
   const stage = { id: 5, isActive: true, stageType: 'Offer', cardScope: 'Application', stageCode: 'DECISION_AND_OFFER', offerConfiguration: { id: 17, offerTemplateId: 81 } }
   const version = { configurationHash: 'original', stages: [{ ...stage, id: 4, cardScope: 'Position', stageCode: 'OFFER' }, stage] }
   const template = { id: 82, clientId: 55, templateType: 'Offer Letter', isActive: true, templateName: 'ICMR contract', bodyTemplate: layout.documentLayoutMarker }
@@ -50,12 +50,18 @@ async function picker(pipelines) {
       useEffect(fn, deps) { const i = cursor++; if (!slots[i] || deps.some((v, k) => v !== slots[i][k])) fn(); slots[i] = deps },
     },
     '../../utils/recruitmentDocumentLayout': layout,
-    '../../services/settingsService': { getRecruitmentHiringTemplates: async () => ({ ok: true, data: library }) },
+    '../../services/settingsService': { getRecruitmentHiringTemplates: async () => ({ ok: true, data: pipelines.length ? library : [] }) },
     '../../services/apiClient': { getJsonResult: async url => {
       reads.push(url)
-      return { ok: true, data: url.endsWith('/pipelines?clientId=55') ? pipelines : version }
+      return { ok: !options.failRead, data: url.endsWith('/pipelines?clientId=55') ? pipelines : version }
     } },
-    '../../services/recruitmentOrchestrationService': { saveRecruitmentPipelineConfiguration: async request => {
+    '../../services/recruitmentOrchestrationService': { ensureRecruitmentHiringDefaults: async (clientId, signal) => {
+      defaults.push(clientId)
+      assert.equal(signal.aborted, false)
+      if (options.failSetup) return { ok: false, error: 'Setup busy' }
+      pipelines = [options.concurrent ?? quick]
+      return { ok: true, data: { created: !options.concurrent } }
+    }, saveRecruitmentPipelineConfiguration: async request => {
       saves.push(request)
       return { ok: true, data: { definition: request.definition, version: request.configuration } }
     } },
@@ -66,8 +72,44 @@ async function picker(pipelines) {
   }
   render()
   await setImmediate()
-  return { menu: render(), render, reads, saves, selected: () => selected }
+  return { menu: render(), render, reads, saves, defaults, selected: () => selected }
 }
+
+test('a client without recruitment setup gets its Offer stage and template on the first visit', async () => {
+  const ui = await picker([])
+  assert.deepEqual(ui.defaults, [55])
+  assert.deepEqual(ui.menu.selectedKeys, ['81'])
+  assert.equal(ui.menu.items.find(item => item.key === 'add').disabled, false)
+  assert.equal(ui.reads.at(-1), '/api/recruitment-orchestration/pipeline-versions/20')
+  assert.equal(ui.saves.length, 0)
+  ui.menu.onClick({ key: '82' })
+  await setImmediate()
+  assert.deepEqual(ui.render().selectedKeys, ['82'])
+  assert.deepEqual(ui.selected(), mapping)
+})
+
+test('a concurrent custom setup wins and an inactive, draft or ambiguous setup is preserved', async () => {
+  const ui = await picker([], { concurrent: published })
+  assert.equal(ui.reads.at(-1), '/api/recruitment-orchestration/pipeline-versions/10')
+  for (const rows of [[{ ...quick, isActive: false }], [{ ...quick, currentPublishedVersionId: null }],
+    [published, { ...published, pipelineCode: 'OTHER' }], [{ ...quick, clientId: 70 }]]) {
+    const retained = await picker(rows)
+    assert.deepEqual(retained.defaults, [])
+    assert.equal(retained.menu.items.find(item => item.key === 'add').disabled, true)
+  }
+  assert.deepEqual((await picker([], { failRead: true })).defaults, [])
+})
+
+test('a failed first setup is retryable from the same menu', async () => {
+  const options = { failSetup: true }
+  const ui = await picker([], options)
+  assert.equal(ui.menu.items.find(item => item.key === 'error').label, 'Setup busy')
+  options.failSetup = false
+  ui.menu.onClick({ key: 'retry' })
+  ui.render()
+  await setImmediate()
+  assert.equal(ui.render().items.find(item => item.key === 'add').disabled, false)
+})
 
 test('ICMR maps its single custom candidate Offer stage, excluding other clients and position stages', async () => {
   const ui = await picker([{ ...quick, clientId: 70 }, { ...quick, isActive: false }, published])

@@ -4983,7 +4983,7 @@ app.MapGet("/api/clients", async (OrganizationRepository repository, bool? looku
 .WithName("GetClients")
 .WithOpenApi();
 
-app.MapPost("/api/clients", async (OrganizationRepository repository, Client client, HttpContext context) =>
+app.MapPost("/api/clients", async (OrganizationRepository repository, Client client, HttpContext context, IServiceScopeFactory scopes) =>
 {
     if (!HasPermission(context, "settings.manage")) return Results.StatusCode(StatusCodes.Status403Forbidden);
     if (string.IsNullOrWhiteSpace(client.Name))
@@ -5007,7 +5007,14 @@ app.MapPost("/api/clients", async (OrganizationRepository repository, Client cli
         }
     }
     client.Name = client.Name.Trim();
-    try { return Results.Ok(new { id = await repository.SaveClientAsync(client) }); }
+    var isNew = client.Id == 0;
+    try
+    {
+        var id = await repository.SaveClientAsync(client);
+        if (isNew && client.IsActive)
+            await RecruitmentPipelineConfigurationEndpoints.SeedNewClientsAsync(scopes, app.Logger, CurrentUser(context), [id]);
+        return Results.Ok(new { id });
+    }
     catch (OrganizationRepository.ClientCodeValidationException ex) { return Results.BadRequest(new { error = ex.Message }); }
 })
 .WithName("SaveClient")
@@ -5036,11 +5043,13 @@ app.MapGet("/api/clients/import-template", async (OrganizationRepository reposit
 .WithName("DownloadClientImportTemplate")
 .WithOpenApi();
 
-app.MapPost("/api/clients/import-jobs", async (OrganizationRepository repository, [FromForm] IFormFile file, HttpContext context) =>
+app.MapPost("/api/clients/import-jobs", async (OrganizationRepository repository, [FromForm] IFormFile file, HttpContext context, IServiceScopeFactory scopes) =>
 {
     if (!HasPermission(context, "settings.manage")) return Results.StatusCode(StatusCodes.Status403Forbidden);
     if (file is null || file.Length == 0) return Results.BadRequest(new { error = "Select a client import file." });
-    return Results.Accepted("/api/clients/import-jobs", await repository.StartClientImportJobAsync(file));
+    var actor = CurrentUser(context);
+    return Results.Accepted("/api/clients/import-jobs", await repository.StartClientImportJobAsync(file,
+        ids => RecruitmentPipelineConfigurationEndpoints.SeedNewClientsAsync(scopes, app.Logger, actor, ids)));
 })
 .DisableAntiforgery()
 .WithName("StartClientImportJob")

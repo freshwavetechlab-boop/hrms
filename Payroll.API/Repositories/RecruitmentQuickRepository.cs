@@ -11,7 +11,8 @@ namespace Payroll.API.Repositories;
 public sealed partial class RecruitmentQuickRepository(
     IConfiguration configuration, RecruitmentRepository requests, RecruitmentPipelineRepository pipelines,
     RecruitmentCaseRepository cases, RecruitmentFormRepository forms, AttachmentRepository attachments,
-    RecruitmentAdminRepository admin, OrganizationRepository organization, PublicPortalUrlResolver urls)
+    RecruitmentAdminRepository admin, OrganizationRepository organization, PublicPortalUrlResolver urls,
+    ILogger<RecruitmentQuickRepository>? logger = null)
 {
     private const string WorkOrderPrefix = "Q-INTERNAL-";
     private const decimal MaximumAnnualSalary = 9999999999999999.99m;
@@ -320,7 +321,10 @@ WHERE ClientId=@ClientId AND ((@WorkOrderId IS NULL AND WorkOrderNumber=@Number)
             throw new UnauthorizedAccessException();
     }
 
-    private async Task<RecruitmentQuickRoleResult> WithClientLockAsync(int clientId, Func<MySqlConnection, Task<RecruitmentQuickRoleResult>> operation)
+    private Task<RecruitmentQuickRoleResult> WithClientLockAsync(int clientId, Func<MySqlConnection, Task<RecruitmentQuickRoleResult>> operation)
+        => WithSetupLockAsync(clientId, operation);
+
+    private async Task<T> WithSetupLockAsync<T>(int clientId, Func<MySqlConnection, Task<T>> operation)
     {
         await using var db = Db();
         await db.OpenAsync();

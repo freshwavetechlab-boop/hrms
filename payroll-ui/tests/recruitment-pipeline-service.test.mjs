@@ -7,6 +7,33 @@ const calls = []
 const expected = [{ id: 8, clientId: 55 }]
 const api = { getJson: async (path, fallback) => { calls.push({ path, fallback }); return expected } }
 const service = {}
+
+test('background hiring setup only writes for an empty, explicitly selected client after a successful read', async () => {
+  const controller = new AbortController()
+  const writes = []
+  let result = { ok: false, data: [] }
+  api.getJsonResult = async path => {
+    assert.equal(path, '/api/recruitment-orchestration/pipelines?clientId=55')
+    return result
+  }
+  api.postJson = async (path, body, _fallback, options) => {
+    assert.equal(options.signal, controller.signal)
+    assert.deepEqual(body, {})
+    writes.push(path)
+  }
+  await service.prepareMissingHiringDefaults(0, controller.signal)
+  await service.prepareMissingHiringDefaults(55, controller.signal)
+  result = { ok: true, data: [{ isActive: false }] }
+  await service.prepareMissingHiringDefaults(55, controller.signal)
+  assert.deepEqual(writes, [])
+  result = { ok: true, data: [] }
+  await service.prepareMissingHiringDefaults(55, controller.signal)
+  const switched = service.prepareMissingHiringDefaults(55, controller.signal)
+  controller.abort()
+  await switched
+  assert.deepEqual(writes, ['/api/recruitment-orchestration/pipeline-configurations/ensure-default?clientId=55'])
+})
+
 const code = ts.transpileModule(readFileSync(new URL('../src/services/recruitmentOrchestrationService.ts', import.meta.url), 'utf8'), {
   compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
 }).outputText

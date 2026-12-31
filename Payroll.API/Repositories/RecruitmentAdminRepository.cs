@@ -91,7 +91,7 @@ SELECT LAST_INSERT_ID();", row);
     public Task<RecruitmentSlaRule> SaveSlaRuleAsync(RecruitmentSlaRule row, int userId) => SaveAsync<RecruitmentSlaRule>("recruitment_sla_rules", row, userId, "RecruitmentSlaRule");
     public Task<RecruitmentDocumentChecklist> SaveDocumentChecklistAsync(RecruitmentDocumentChecklist row, int userId) => SaveAsync<RecruitmentDocumentChecklist>("recruitment_document_checklist", row, userId, "RecruitmentDocumentChecklist");
     public Task<RecruitmentApprovalMapping> SaveApprovalMappingAsync(RecruitmentApprovalMapping row, int userId) => SaveAsync<RecruitmentApprovalMapping>("recruitment_approval_mappings", row, userId, "RecruitmentApprovalMapping");
-    public Task<RecruitmentTemplate> SaveTemplateAsync(RecruitmentTemplate row, int userId)
+    public Task<RecruitmentTemplate> SaveTemplateAsync(RecruitmentTemplate row, int userId, bool insertOnly = false)
     {
         if (Payroll.API.Services.LayoutDocumentPdfService.IsLayout(row.BodyTemplate))
         {
@@ -99,7 +99,7 @@ SELECT LAST_INSERT_ID();", row);
             Payroll.API.Services.LayoutDocumentPdfService.Parse(row.BodyTemplate);
             row.IsHtml = false;
         }
-        return SaveAsync<RecruitmentTemplate>("recruitment_templates", row, userId, "RecruitmentTemplate");
+        return SaveAsync<RecruitmentTemplate>("recruitment_templates", row, userId, "RecruitmentTemplate", insertOnly);
     }
 
     public async Task<(bool Ok, string Error)> DeleteAsync(string kind, int id, AuthUser user)
@@ -158,14 +158,15 @@ SELECT LAST_INSERT_ID();", row);
         return (true, "");
     }
 
-    private async Task<T> SaveAsync<T>(string table, T row, int userId, string auditEntity) where T : class
+    private async Task<T> SaveAsync<T>(string table, T row, int userId, string auditEntity, bool insertOnly = false) where T : class
     {
         await using var db = Connection(); await db.OpenAsync(); await EnsureTablesAsync(db);
         var props = typeof(T).GetProperties().Where(p => p.Name is not ("ClientName" or "RecruiterName" or "WorkflowName")).ToList();
         var cols = props.Select(p => p.Name).ToList();
         var update = string.Join(",", cols.Where(c => c != "Id").Select(c => $"{c}=VALUES({c})"));
+        var onDuplicate = insertOnly ? "" : $"ON DUPLICATE KEY UPDATE Id=LAST_INSERT_ID(Id),{update},UpdatedAt=CURRENT_TIMESTAMP";
         var sql = $@"INSERT INTO {table} ({string.Join(",", cols)}) VALUES ({string.Join(",", cols.Select(c => "@" + c))})
-ON DUPLICATE KEY UPDATE Id=LAST_INSERT_ID(Id),{update},UpdatedAt=CURRENT_TIMESTAMP;
+{onDuplicate};
 SELECT LAST_INSERT_ID();";
         var id = await db.ExecuteScalarAsync<int>(sql, row);
         await AuditAsync(db, auditEntity, id, "Save", row, userId);

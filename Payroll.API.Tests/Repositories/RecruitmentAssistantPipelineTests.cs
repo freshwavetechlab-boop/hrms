@@ -7,6 +7,24 @@ namespace Payroll.API.Tests.Repositories;
 public sealed class RecruitmentAssistantPipelineTests
 {
     [Fact]
+    public void Hiring_defaults_require_an_active_configuration_manager_in_the_selected_client()
+    {
+        var user = new AuthUser { Id = 7, IsActive = true, ClientAccessMode = "Selected", AssignedClientIds = [30],
+            Permissions = ["recruitment.configuration.manage"] };
+        Assert.True(RecruitmentQuickRepository.CanPrepareHiringDefaults(30, user));
+        Assert.False(RecruitmentQuickRepository.CanPrepareHiringDefaults(0, user));
+        Assert.False(RecruitmentQuickRepository.CanPrepareHiringDefaults(20, user));
+        user.ClientId = 20;
+        Assert.False(RecruitmentQuickRepository.CanPrepareHiringDefaults(30, user));
+        user.ClientId = null;
+        user.MustChangePassword = true;
+        Assert.False(RecruitmentQuickRepository.CanPrepareHiringDefaults(30, user));
+        user.MustChangePassword = false;
+        user.Permissions = ["recruitment.offer.manage", "recruitment.publish", "recruitment.rfr.create"];
+        Assert.False(RecruitmentQuickRepository.CanPrepareHiringDefaults(30, user));
+    }
+
+    [Fact]
     public void Quick_journey_passes_native_rules_with_interview_skips_and_an_offer_budget_guard()
     {
         Assert.Empty(RecruitmentPipelineRepository.QuickPipelineValidation());

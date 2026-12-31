@@ -9,11 +9,47 @@ public sealed partial class RecruitmentQuickRepository
 {
     private const string QuickOfferTemplateCode = IrctcQuickOfferContract.DefaultQuickTemplateCode;
 
-    private async Task<long> EnsureQuickFormAsync(MySqlConnection db, int clientId, AuthUser user)
+    internal static bool CanPrepareHiringDefaults(int clientId, AuthUser user) =>
+        user.Id > 0 && user.IsActive && !user.MustChangePassword && RecruitmentPermissions.CanConfigure(user)
+        && SelectedClientAccess.Allows(user, clientId) && (!user.ClientId.HasValue || user.ClientId == clientId);
+
+    // Use the same client lock as first publication and internal intake. An
+    // existing definition, even a draft or a disabled one, belongs to the admin.
+    internal Task<bool> EnsureHiringDefaultsAsync(int clientId, AuthUser user)
+    {
+        if (!CanPrepareHiringDefaults(clientId, user)) throw new UnauthorizedAccessException();
+        return WithSetupLockAsync(clientId, async db =>
+        {
+            if (!await db.ExecuteScalarAsync<bool>("SELECT EXISTS(SELECT 1 FROM clients WHERE Id=@ClientId AND IsActive=TRUE)", new { ClientId = clientId }))
+                throw new InvalidOperationException("Select an active client.");
+            if (await db.ExecuteScalarAsync<bool>("SELECT EXISTS(SELECT 1 FROM recruitment_pipeline_definitions WHERE ClientId=@ClientId)", new { ClientId = clientId }))
+                return false;
+
+            var canPublish = RecruitmentPermissions.CanCreateRequisitions(user) && RecruitmentPermissions.CanPublishJobs(user);
+            var templateId = await EnsureQuickOfferAsync(db, clientId, user, prepareAttachment: canPublish);
+            var (versionId, error) = await pipelines.EnsureQuickPipelineAsync(clientId, templateId, user);
+            if (versionId <= 0) throw new InvalidOperationException(error);
+
+            // A candidate application form is optional for offers. Job publication
+            // checks it again. Never promote a client's draft during setup.
+            if (canPublish)
+            {
+                try { await EnsureQuickFormAsync(db, clientId, user, onlyIfMissing: true); }
+                catch (Exception ex) when (ex is InvalidOperationException or MySqlException)
+                {
+                    logger?.LogWarning(ex, "Application form setup deferred for client {ClientId}", clientId);
+                }
+            }
+            return true;
+        });
+    }
+
+    private async Task<long> EnsureQuickFormAsync(MySqlConnection db, int clientId, AuthUser user, bool onlyIfMissing = false)
     {
         var code = RecruitmentPipelineRepository.QuickFormCode;
         var existing = await db.QuerySingleOrDefaultAsync<DynamicFormDefinition>(@"SELECT * FROM form_definitions WHERE ClientId=@ClientId AND FormCode=@Code",
             new { ClientId = clientId, Code = code });
+        if (onlyIfMissing && existing is not null) return existing.CurrentPublishedVersionId ?? 0;
         if (existing is not null && (existing.Status != "Active" || existing.PurposeCode != "CANDIDATE_APPLICATION" || existing.ModuleCode != "RECRUITMENT"))
             throw new InvalidOperationException("The client's Q application form is inactive or no longer configured for candidate applications.");
         if (existing?.CurrentPublishedVersionId is > 0) return existing.CurrentPublishedVersionId.Value;
@@ -62,9 +98,9 @@ public sealed partial class RecruitmentQuickRepository
         return fields;
     }
 
-    private async Task<long> EnsureQuickOfferAsync(MySqlConnection db, int clientId, AuthUser user)
+    private async Task<long> EnsureQuickOfferAsync(MySqlConnection db, int clientId, AuthUser user, bool prepareAttachment = true)
     {
-        await attachments.EnsureQuickRecruitmentAttachmentAsync(clientId, resume: false, user);
+        if (prepareAttachment) await attachments.EnsureQuickRecruitmentAttachmentAsync(clientId, resume: false, user);
         if (await IrctcQuickOfferContract.FindReplacementAsync(db, clientId) is long contractId)
             return contractId;
         var existing = await db.QuerySingleOrDefaultAsync<RecruitmentTemplate>(@"SELECT * FROM recruitment_templates WHERE ClientId=@ClientId AND TemplateCode=@QuickOfferTemplateCode",
@@ -80,7 +116,7 @@ public sealed partial class RecruitmentQuickRepository
             ClientId = clientId, TemplateCode = QuickOfferTemplateCode, TemplateName = "Quick Offer Letter",
             TemplateType = "Offer Letter", SubjectTemplate = "Offer letter - {{positionTitle}}", IsActive = true,
             BodyTemplate = "Offer reference: {{offerNumber}}\nDate: {{offerDate}}\n\nDear {{candidateName}},\n\nWe are pleased to offer you the position of {{positionTitle}} with {{organizationName}}.\n\nWork location: {{jobLocation}}\nAnnual CTC: {{currency}} {{formattedCtc}}\nProposed joining date: {{joiningDate}}\n\n{{remarks}}\n\nFor {{organizationName}}\nAuthorized Signatory"
-        }, user.Id);
+        }, user.Id, insertOnly: true);
         return template.Id;
     }
 }

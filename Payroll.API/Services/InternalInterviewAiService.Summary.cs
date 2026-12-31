@@ -22,6 +22,17 @@ public sealed partial class InternalInterviewAiService
         var open = questions.Where(q => q.QuestionType != "MCQ").ToArray();
         var replies = answers.Where(a => open.Any(q => q.Id == a.QuestionEventId)).ToArray();
         if (replies.Length == 0) return Summary(questions, answers, []);
+        // Unique across replies. A reference binds the excerpt, question, answer and
+        // timestamp together, even for repeated answers in the same session.
+        var sources = new Dictionary<string, InterviewSummaryEvidence>(StringComparer.Ordinal);
+        var inputs = new List<object>();
+        foreach (var a in replies)
+        {
+            var parts = EvidenceParts(a.Text, "A", 160, sources.Count);
+            foreach (var (key, text) in parts)
+                sources.Add(key, new(a.QuestionEventId!.Value, a.Id, a.CreatedAtUtc, text.Trim()));
+            inputs.Add(new { questionId = a.QuestionEventId, parts });
+        }
         var prompt = JsonSerializer.Serialize(new {
             task = """
                 Read all questions and submitted answers together, including follow-ups. Give up to TWO brief
@@ -29,22 +40,26 @@ public sealed partial class InternalInterviewAiService
                 stated outcome. Separate proposed actions from actual results. Use needsHumanReview for an
                 unresolved claim and suggest how to verify it. Use crossAnswerInconsistency only for conflicting
                 claims in the SAME context, citing TWO DISTINCT answers. Different projects, dates or hypothetical
-                scenarios may explain differences. Preserve negations in exact answer quotes. No honesty inference,
+                scenarios may explain differences. In evidence list 1 to 3 keys from answers[].parts (A1, A2, ...).
+                Use only keys that support the note. Do not copy text. Preserve negations. No honesty inference,
                 score or hiring decision. Return {"observations":[]} if nothing is supported.
                 """,
             questions = open.Select(q => new { id = q.Id, text = q.Text }),
-            answers = replies.Select((a, index) => new { index, questionId = a.QuestionEventId, text = a.Text }),
-            output = new { observations = new[] { new { kind = "interviewSummary", note = "short supported observation", evidence = new[] { new { answer = 0, quote = "exact short excerpt" } } } } }
+            answers = inputs,
+            output = new { observations = new[] { new { kind = "interviewSummary", note = "short supported observation", evidence = new[] { "A1" } } } }
         }, InterviewPromptJson);
         // Same budget as the saved local provider, including its system preamble, on both adapters.
         Require(FitsInterviewPrompt(prompt),
             "Combined interview review exceeds the model input limit. No partial transcript was analyzed. Use the complete saved timeline and per-answer drafts for human review.", 422);
         var response = await model.GenerateAsync(prompt, Instruction, ct);
-        return Summary(questions, answers, ValidateSummary(response, open, replies).Observations);
+        return Summary(questions, answers, ValidateSummary(response, open, replies, sources).Observations);
     }
 
     internal static InterviewDraftSummary ValidateSummary(JsonElement response, IReadOnlyList<InternalInterviewEvent> questions,
-        IReadOnlyList<InternalInterviewEvent> answers)
+        IReadOnlyList<InternalInterviewEvent> answers) => ValidateSummary(response, questions, answers, null);
+
+    private static InterviewDraftSummary ValidateSummary(JsonElement response, IReadOnlyList<InternalInterviewEvent> questions,
+        IReadOnlyList<InternalInterviewEvent> answers, IReadOnlyDictionary<string, InterviewSummaryEvidence>? sources)
     {
         ValidateSummaryInput(questions, answers);
         Require(response.ValueKind == JsonValueKind.Object && response.TryGetProperty("observations", out var items)
@@ -64,6 +79,16 @@ public sealed partial class InternalInterviewAiService
             var evidence = new List<InterviewSummaryEvidence>();
             foreach (var reference in item.GetProperty("evidence").EnumerateArray())
             {
+                if (reference.ValueKind == JsonValueKind.String)
+                {
+                    var source = sources?.GetValueOrDefault(reference.GetString()!);
+                    Require(source != null && source.EvidenceQuote.Length <= 160 && source.EvidenceQuote.Any(char.IsLetterOrDigit)
+                        && answers.Any(a => a.Id == source.AnswerEventId && a.QuestionEventId == source.QuestionEventId
+                            && a.Text.Contains(source.EvidenceQuote, StringComparison.Ordinal)),
+                        "Combined AI review referenced unavailable answer evidence.", 502);
+                    evidence.Add(source!);
+                    continue;
+                }
                 Require(reference.ValueKind == JsonValueKind.Object && reference.TryGetProperty("answer", out var index)
                     && index.ValueKind == JsonValueKind.Number && index.TryGetInt32(out var i) && i >= 0 && i < answers.Count
                     && reference.TryGetProperty("quote", out var quote) && quote.ValueKind == JsonValueKind.String,

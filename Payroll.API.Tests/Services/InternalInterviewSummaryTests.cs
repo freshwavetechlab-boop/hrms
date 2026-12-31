@@ -89,7 +89,7 @@ public sealed class InternalInterviewSummaryTests
         using var request = JsonDocument.Parse(model.Prompt);
         Assert.Equal(3, request.RootElement.GetProperty("questions").GetArrayLength());
         Assert.Equal(2, request.RootElement.GetProperty("answers").GetArrayLength());
-        Assert.Equal(Answers()[1].Text, request.RootElement.GetProperty("answers")[1].GetProperty("text").GetString());
+        Assert.Equal(Answers()[1].Text, request.RootElement.GetProperty("answers")[1].GetProperty("parts").GetProperty("A2").GetString());
         Assert.False(request.RootElement.TryGetProperty("browserEvents", out _));
     }
 

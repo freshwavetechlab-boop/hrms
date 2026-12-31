@@ -22,11 +22,13 @@ WHERE d.ClientId=@ClientId AND d.PipelineCode=@QuickPipelineCode",
         if (found.Id > 0)
             return found.VersionId is long versionId ? (versionId, "") : (0, "The client's Q hiring pipeline is inactive. Ask its administrator to review it.");
 
+        // Configuration managers can already save this graph. Job publishers
+        // without configuration access are limited to the server-built preset.
         var (saved, error) = await SavePipelineConfigurationCoreAsync(new()
         {
             Definition = new() { ClientId = clientId, PipelineCode = QuickPipelineCode, PipelineName = "Quick Hiring", Description = "Quick Recruitment candidate journey" },
             Configuration = BuildQuickPipeline(templateId)
-        }, user, quickPreset: true);
+        }, user, quickPreset: !RecruitmentPermissions.CanConfigure(user));
         return (saved?.Version.Id ?? 0, error);
     }
 

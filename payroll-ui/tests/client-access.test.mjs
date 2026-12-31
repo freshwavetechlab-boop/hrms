@@ -67,6 +67,8 @@ test('recruitment All reads and authoritative configuration commands avoid stale
   assert.equal(requests.activeClientHeader('/api/recruitment-orchestration/lookups?clientId=55', 'GET'), undefined)
   assert.equal(requests.activeClientHeader('/api/recruitment/requisitions', 'POST'), '20')
   assert.equal(requests.activeClientHeader('/api/recruitment-orchestration/pipeline-configurations', 'POST'), undefined)
+  assert.equal(requests.activeClientHeader('/api/recruitment-orchestration/pipeline-configurations/ensure-default?clientId=55', 'POST'), undefined)
+  assert.equal(requests.activeClientHeader('/api/recruitment-orchestration/pipeline-configurations/ensure-default', 'POST'), '20')
   assert.equal(requests.activeClientHeader('/api/recruitment-orchestration/pipelines/8/create-similar', 'POST'), undefined)
   assert.equal(requests.activeClientHeader('/api/recruitment-orchestration/interview-competencies', 'POST'), undefined)
   assert.equal(requests.activeClientHeader('/api/recruitment-orchestration/interview-competencies', 'DELETE'), '20')

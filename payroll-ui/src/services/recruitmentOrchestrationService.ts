@@ -182,6 +182,18 @@ export const publishRecruitmentPipelineVersion = (versionId: number) =>
 export const createSimilarRecruitmentPipeline = (definitionId: number, request: { sourceVersionId: number; targetClientId: number; pipelineCode: string; pipelineName: string; description?: string }) =>
   postJson(`${internalBase}/pipelines/${definitionId}/create-similar`, request, null as { definition: RecruitmentPipelineDefinition; version: RecruitmentPipelineVersion; warnings: string[] } | null, { successMessage: 'Pipeline copied. Review and save to use it.' })
 
+export const ensureRecruitmentHiringDefaults = (clientId: number, signal: AbortSignal) =>
+  postJson(`${internalBase}/pipeline-configurations/ensure-default?clientId=${clientId}`, {}, null as { created: boolean } | null,
+    { signal, loader: false, toast: false })
+
+export async function prepareMissingHiringDefaults(clientId: number, signal: AbortSignal) {
+  if (!Number.isSafeInteger(clientId) || clientId <= 0 || signal.aborted) return
+  const pipelines = await getJsonResult<RecruitmentPipelineDefinition[]>(`${internalBase}/pipelines?clientId=${clientId}`, [],
+    { signal, loader: false, toast: false, cache: 'no-store' })
+  if (pipelines.ok && pipelines.data.length === 0 && !signal.aborted)
+    return ensureRecruitmentHiringDefaults(clientId, signal)
+}
+
 export const saveRecruitmentPipelineConfiguration = (request: { definition: SaveRecruitmentPipelineDefinition; configuration: RecruitmentPipelineVersion; expectedConfigurationHash?: string }) =>
   postJson(`${internalBase}/pipeline-configurations`, request, null as { definition: RecruitmentPipelineDefinition; version: RecruitmentPipelineVersion } | null, { successMessage: 'Pipeline saved.' })
 

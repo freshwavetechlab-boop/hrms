@@ -493,7 +493,7 @@ WHERE Id = @Id;";
         return Task.FromResult(BuildXlsx(("Clients", new[] { headers, example }), ("Instructions", instructions)));
     }
 
-    public async Task<ClientImportJobStatus> StartClientImportJobAsync(IFormFile file)
+    public async Task<ClientImportJobStatus> StartClientImportJobAsync(IFormFile file, Func<IReadOnlyList<int>, Task>? afterCreated = null)
     {
         var rows = await ParseImportFileAsync(file);
         var totalRows = Math.Max(0, rows.Skip(1).Count(row => row.Any(value => !string.IsNullOrWhiteSpace(value))));
@@ -504,7 +504,10 @@ WHERE Id = @Id;";
             SetClientJob(job.JobId, current => current with { State = "Processing" });
             try
             {
-                var result = await ImportClientRowsAsync(rows, (completed, inserted, updated) => SetClientJob(job.JobId, current => current with { CompletedRows = completed, Inserted = inserted, Updated = updated }));
+                var newClients = new List<int>();
+                var result = await ImportClientRowsAsync(rows, newClients, (completed, inserted, updated) => SetClientJob(job.JobId, current => current with { CompletedRows = completed, Inserted = inserted, Updated = updated }));
+                if (result.Errors.Count == 0 && newClients.Count > 0 && afterCreated is not null)
+                    await afterCreated(newClients);
                 SetClientJob(job.JobId, current => current with { State = result.Errors.Count > 0 ? "Failed" : "Completed", TotalRows = result.TotalRows, CompletedRows = result.TotalRows, Inserted = result.Inserted, Updated = result.Updated, Errors = result.Errors });
             }
             catch (Exception ex)
@@ -517,7 +520,7 @@ WHERE Id = @Id;";
 
     public ClientImportJobStatus? GetClientImportJob(Guid jobId) => ClientImportJobs.TryGetValue(jobId, out var job) ? job : null;
 
-    private async Task<ClientImportResult> ImportClientRowsAsync(List<List<string>> rows, Action<int, int, int>? progress = null)
+    private async Task<ClientImportResult> ImportClientRowsAsync(List<List<string>> rows, List<int> newClients, Action<int, int, int>? progress = null)
     {
         await using var connection = CreateConnection();
         await connection.OpenAsync();
@@ -616,6 +619,7 @@ WHERE Id = @Id;";
                     var clientId = (int)await connection.ExecuteScalarAsync<long>("INSERT INTO clients (Name, Code, ContactPerson, Email, Phone, Address, PayScheduleJson, IsActive) VALUES (@Name, @Code, @ContactPerson, @Email, @Phone, @Address, @PayScheduleJson, @IsActive); SELECT LAST_INSERT_ID();", args, tx);
                     await LeaveAttendanceRepository.SeedNewClientAttendancePolicyAsync(connection, tx, clientId);
                     clients.Add(new Client { Id = clientId, Code = code });
+                    if (active) newClients.Add(clientId);
                     inserted++;
                 }
                 else

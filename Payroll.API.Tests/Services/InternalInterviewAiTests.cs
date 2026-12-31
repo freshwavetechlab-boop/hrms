@@ -226,8 +226,8 @@ public sealed class InternalInterviewAiTests
         {
             using var data = JsonDocument.Parse(prompt);
             Assert.Equal(Question.Text, data.RootElement.GetProperty("question").GetProperty("Text").GetString());
-            Assert.Equal(Answer.Text, data.RootElement.GetProperty("answer").GetProperty("Text").GetString());
-            Assert.Equal("Verify tenant isolation", data.RootElement.GetProperty("criteria").GetString());
+            Assert.Equal(Answer.Text, data.RootElement.GetProperty("answer").GetProperty("parts").GetProperty("A1").GetString());
+            Assert.Equal("Verify tenant isolation", data.RootElement.GetProperty("criteria").GetProperty("C1").GetString());
             Assert.Contains("needsHumanReview", data.RootElement.GetProperty("task").GetString());
             Assert.Contains("Never hire", instruction);
             return Task.FromResult(JsonSerializer.SerializeToElement(new {

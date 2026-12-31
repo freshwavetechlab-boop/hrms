@@ -2,7 +2,7 @@ import { DownOutlined, FileTextOutlined, PlusOutlined } from '@ant-design/icons'
 import { Alert, Button, Dropdown, Form, Input, type MenuProps } from 'antd'
 import { useEffect, useRef, useState } from 'react'
 import { getJsonResult } from '../../services/apiClient'
-import { saveRecruitmentPipelineConfiguration } from '../../services/recruitmentOrchestrationService'
+import { ensureRecruitmentHiringDefaults, saveRecruitmentPipelineConfiguration } from '../../services/recruitmentOrchestrationService'
 import { getRecruitmentHiringTemplates, saveRecruitmentTemplate } from '../../services/settingsService'
 import type { RecruitmentOffer, RecruitmentTemplate } from '../../types/payroll'
 import type { RecruitmentPipelineDefinition, RecruitmentPipelineVersion } from '../../types/recruitmentOrchestration'
@@ -40,6 +40,7 @@ export default function RecruitmentQOfferTemplate({ clientId, refreshKey, disabl
   const [loading, setLoading] = useState(true)
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState('')
+  const [retry, setRetry] = useState(0)
   const [draft, setDraft] = useState<RecruitmentTemplate>()
   const [createdTemplate, setCreatedTemplate] = useState<RecruitmentTemplate>()
   const writing = useRef(false)
@@ -51,16 +52,26 @@ export default function RecruitmentQOfferTemplate({ clientId, refreshKey, disabl
       setLoading(true)
       setError('')
       try {
-        const [pipelines, library] = await Promise.all([
+        const readSetup = () => Promise.all([
           getJsonResult<RecruitmentPipelineDefinition[]>(`${pipelineBase}/pipelines?clientId=${clientId}`, [], options),
           getRecruitmentHiringTemplates(clientId, controller.signal),
         ])
+        let [pipelines, library] = await readSetup()
+        if (controller.signal.aborted || writing.current) return
+        if (clientId > 0 && pipelines.ok && library.ok && pipelines.data.length === 0) {
+          const ensured = await ensureRecruitmentHiringDefaults(clientId, controller.signal)
+          if (!ensured.ok) throw new Error(ensured.error || 'Could not prepare the default hiring pipeline.')
+          if (controller.signal.aborted) return
+          // Another administrator may have configured this client in the meantime.
+          // Read both the actual mapping and its newly created template.
+          ;[pipelines, library] = await readSetup()
+        }
         if (!pipelines.ok || !library.ok) throw new Error(pipelines.error || library.error || 'Could not load offer templates.')
         const published = pipelines.data.filter(row => row.clientId === clientId && row.isActive && row.currentPublishedVersionId)
         const definition = published.find(row => row.pipelineCode === 'QUICK_HIRING') ?? (published.length === 1 ? published[0] : undefined)
         if (!definition?.currentPublishedVersionId) throw new Error(published.length
           ? 'Choose the offer template in Manage pipelines for the relevant pipeline.'
-          : 'Publish a hiring pipeline for this client first.')
+          : 'Review the inactive or unpublished pipeline in Manage pipelines.')
         const response = await getJsonResult<RecruitmentPipelineVersion | null>(
           `${pipelineBase}/pipeline-versions/${definition.currentPublishedVersionId}`, null, options)
         if (!response.ok || !response.data || !candidateOfferStage(response.data)?.offerConfiguration)
@@ -70,14 +81,17 @@ export default function RecruitmentQOfferTemplate({ clientId, refreshKey, disabl
           templates: library.data.filter(template => (template.clientId === clientId || template.clientId === 0)
             && template.isActive && template.templateType === 'Offer Letter') })
       } catch (cause) {
-        if (!controller.signal.aborted && !writing.current) setError(cause instanceof Error ? cause.message : 'Could not load offer templates.')
+        if (!controller.signal.aborted && !writing.current) {
+          setSetup(undefined)
+          setError(cause instanceof Error ? cause.message : 'Could not load offer templates.')
+        }
       } finally {
         if (!controller.signal.aborted) setLoading(false)
       }
     }
     void load()
     return () => controller.abort()
-  }, [clientId, refreshKey])
+  }, [clientId, refreshKey, retry])
 
   const stage = candidateOfferStage(setup?.version)
   const configuration = stage?.offerConfiguration
@@ -157,11 +171,13 @@ export default function RecruitmentQOfferTemplate({ clientId, refreshKey, disabl
       ...templates.filter(template => !irctcContract || template.templateCode !== quickTemplateCode)
         .map(template => ({ key: String(template.id), label: template.templateName })),
       ...(error && !draft ? [{ key: 'error', disabled: true, label: error }] : []),
+      ...(error && !setup ? [{ key: 'retry', label: 'Retry setup' }] : []),
       { type: 'divider' },
       { key: 'add', icon: <PlusOutlined />, label: 'Add offer template', disabled: !configuration },
     ],
     onClick: ({ key }) => {
-      if (key === 'add') addTemplate()
+      if (key === 'retry') setRetry(retry + 1)
+      else if (key === 'add' && configuration) addTemplate()
       else {
         const template = templates.find(row => row.id === Number(key))
         if (template) void select(template)

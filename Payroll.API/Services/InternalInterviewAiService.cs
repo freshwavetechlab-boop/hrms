@@ -204,31 +204,33 @@ public sealed partial class InternalInterviewAiService(IInternalInterviewLanguag
             && question.InterviewId == answer.InterviewId, "Review evidence does not belong to the same question and session.");
         Require(mainQuestion is null || mainQuestion.Kind == "question" && mainQuestion.Id == question.QuestionEventId
             && mainQuestion.InterviewId == question.InterviewId, "The main question does not belong to this follow-up.");
+        var parts = EvidenceParts(answer.Text, "A", 600);
+        var rubric = EvidenceParts(criteria, "C", 240);
         var prompt = JsonSerializer.Serialize(new {
             task = """
                 Review this submitted English, Hindi or Hinglish answer against the actual question. Use only
                 relevant saved criteria. For a follow-up, mainQuestion gives context only. Accept equivalent approaches.
-                No assumed rubric. Use criterionQuote only when criteria are supplied.
-                Give at most two observations, under 90 words total. For skillEvidence explain WHY the stated action
+                Give one observation (at most two), under 70 words total. For skillEvidence explain WHY the stated action
                 or reasoning addresses a specific requirement. Distinguish proposed actions from reported results.
                 For needsHumanReview name ONE unresolved point and suggest one neutral verificationQuestion ending in ?
                 for the panel. Probe a scenario constraint, trade-off, personal contribution or measurement.
                 An omitted detail is unknown. Do not treat a claim as verified or a gap as failure.
-                Each evidenceQuote must be copied verbatim from answer.Text, preserving negation. Include a short
-                exact criterionQuote from criteria if applicable. Never translate quotes. Omit unused fields.
+                Cite IDs only. answerRef must be a key from answer.parts (A1, A2, ...). criterionRef must be a
+                key from criteria (C1, C2, ...) or null if none applies. Preserve negations. Do not copy quotes.
                 For a main question with criteria, classify the whole answer once in rubricBand.
                 "contradicted" = explicitly contradicts the core requirement. "limited" = relevant fragment only.
                 "partial" = some key steps supported, important gaps. "substantial" = core approach supported, minor gaps.
                 "complete" = all essential requirements supported. Explain the match or conflict in the first observation,
-                with both an evidenceQuote and criterionQuote. Use null if uncertain or unassessable or for follow-ups.
+                with both answerRef and criterionRef. Use null if uncertain or unassessable or for follow-ups.
                 Return {"observations":[]} if nothing is supported. No numeric scores or decisions.
                 """,
-            mainQuestion = mainQuestion?.Text, question = new { question.Id, question.Text }, answer = new { answer.Id, answer.Text }, criteria,
-            output = new { rubricBand = "contradicted|limited|partial|substantial|complete|null", observations = new[] { new { kind = "skillEvidence|needsHumanReview", note = "reason", evidenceQuote = "answer excerpt",
-                criterionQuote = "criteria excerpt", verificationQuestion = "panel check for a gap?" } } } }, InterviewPromptJson);
+            mainQuestion = mainQuestion?.Text, question = new { question.Id, question.Text }, answer = new { answer.Id, parts }, criteria = rubric,
+            output = new { rubricBand = "contradicted|limited|partial|substantial|complete|null", observations = new[] { new {
+                kind = "skillEvidence|needsHumanReview", note = "reason", answerRef = "A1", criterionRef = rubric.Count > 0 ? "C1" : null
+            } } } }, InterviewPromptJson);
         Require(FitsInterviewPrompt(prompt), "This answer and criteria exceed the interview input limit. Review the full answer manually. No partial answer was analyzed.", 422);
         var response = await model.GenerateAsync(prompt, Instruction, ct);
-        return ValidateReview(response, question, answer, criteria);
+        return ValidateReview(response, question, answer, criteria, parts, rubric);
     }
 
     private static bool FitsInterviewPrompt(string prompt) =>
@@ -252,17 +254,21 @@ public sealed partial class InternalInterviewAiService(IInternalInterviewLanguag
             "FrevoPilot returned a judgement outside the answer review. A panel member must review the evidence.", 502);
     }
 
-    private static string? OptionalReviewField(JsonElement item, string field)
+    private static string? OptionalReviewField(JsonElement item, string field, int limit = 240)
     {
         if (!item.TryGetProperty(field, out var value) || value.ValueKind == JsonValueKind.Null) return null;
         Require(value.ValueKind == JsonValueKind.String, "FrevoPilot returned an invalid review field.", 502);
         var text = value.GetString()!.Trim();
-        Require(text.Length <= 240, "FrevoPilot returned an overlong review field.", 502);
+        Require(text.Length <= limit, "FrevoPilot returned an overlong review field.", 502);
         return text.Length == 0 ? null : text;
     }
 
     internal static IReadOnlyList<InterviewDraftObservation> ValidateReview(JsonElement response, InternalInterviewEvent question,
         InternalInterviewEvent answer, string criteria = "")
+        => ValidateReview(response, question, answer, criteria, EvidenceParts(answer.Text, "A", 600), EvidenceParts(criteria, "C", 240));
+
+    private static IReadOnlyList<InterviewDraftObservation> ValidateReview(JsonElement response, InternalInterviewEvent question,
+        InternalInterviewEvent answer, string criteria, Dictionary<string, string> parts, Dictionary<string, string> rubric)
     {
         Require(response.ValueKind == JsonValueKind.Object, "AI review did not return an object.", 502);
         Require(response.TryGetProperty("observations", out var observations) && observations.ValueKind == JsonValueKind.Array && observations.GetArrayLength() <= 2,
@@ -271,14 +277,14 @@ public sealed partial class InternalInterviewAiService(IInternalInterviewLanguag
         foreach (var item in observations.EnumerateArray())
         {
             Require(item.ValueKind == JsonValueKind.Object && item.TryGetProperty("kind", out var k) && k.ValueKind == JsonValueKind.String
-                && item.TryGetProperty("note", out var n) && n.ValueKind == JsonValueKind.String
-                && item.TryGetProperty("evidenceQuote", out var e) && e.ValueKind == JsonValueKind.String, "AI review has incomplete evidence.", 502);
-            var kind = item.GetProperty("kind").GetString()!; var note = item.GetProperty("note").GetString()!; var quote = item.GetProperty("evidenceQuote").GetString()!;
+                && item.TryGetProperty("note", out var n) && n.ValueKind == JsonValueKind.String, "AI review has incomplete evidence.", 502);
+            var kind = item.GetProperty("kind").GetString()!; var note = item.GetProperty("note").GetString()!;
+            var quote = ReviewExcerpt(item, "answerRef", "evidenceQuote", parts) ?? "";
             Require(kind is "answerSummary" or "skillEvidence" or "needsHumanReview" or "inconsistency", "AI review used an unsupported observation category.", 502);
             Require(!string.IsNullOrWhiteSpace(note) && note.Length <= 600 && quote.Length is > 0 and <= 600
                 && quote.Any(char.IsLetterOrDigit) && answer.Text.Contains(quote, StringComparison.Ordinal),
                 "AI evidence quote was not found in the actual answer. Human review is required.", 502);
-            var criterion = OptionalReviewField(item, "criterionQuote");
+            var criterion = ReviewExcerpt(item, "criterionRef", "criterionQuote", rubric);
             Require(criterion is null || criterion.Any(char.IsLetterOrDigit) && criteria.Contains(criterion, StringComparison.Ordinal),
                 "FrevoPilot cited text outside the saved criteria. Review this answer manually.", 502);
             var probe = OptionalReviewField(item, "verificationQuestion");
@@ -291,10 +297,17 @@ public sealed partial class InternalInterviewAiService(IInternalInterviewLanguag
         }
         // Keep the existing array contract. Only the first, doubly grounded observation
         // can carry a whole-answer classification. Never accept a model's numeric total.
-        if (question.QuestionEventId is null && result.Count > 0 && result[0].CriterionQuote is not null &&
-            response.TryGetProperty("rubricBand", out var band) && band.ValueKind == JsonValueKind.String &&
-            InterviewScoring.Level(band.GetString()) is not null)
-            result[0] = result[0] with { RubricBand = band.GetString() };
+        if (question.QuestionEventId is null && !string.IsNullOrWhiteSpace(criteria) && result.Count > 0 &&
+            response.TryGetProperty("rubricBand", out var band) && band.ValueKind != JsonValueKind.Null)
+        {
+            // A claimed grade with no valid anchor must remain retryable. A saved
+            // review is final for this answer and would otherwise block recovery.
+            var valid = band.ValueKind == JsonValueKind.String && InterviewScoring.Level(band.GetString()) is not null
+                && result[0].CriterionQuote is not null;
+            if (observations[0].TryGetProperty("answerRef", out _))
+                Require(valid, "FrevoPilot returned a grade without valid rubric evidence. Retry the review.", 502);
+            if (valid) result[0] = result[0] with { RubricBand = band.GetString() };
+        }
         return result;
     }
 }

@@ -1,5 +1,7 @@
 import { clientChoice } from '../components/ClientOption'
 import { useRecruitmentRefresh } from '../hooks/useRecruitmentRefresh'
+import { prepareMissingHiringDefaults } from '../services/recruitmentOrchestrationService'
+import { hasRecruitmentPermission } from '../utils/requisitionAccess'
 import { RecruitmentViewContext, useSessionPreference, type RecruitmentView } from '../hooks/useRecruitmentPreferences'
 import { PageHeaderPortal } from '../components/layout/AppPageHeader'
 import '../RecruitmentViewport.css'
@@ -113,6 +115,19 @@ export default function RecruitmentPage({ view = 'Dashboard', onRequestNavigatio
   const clientOptions = useMemo(() => permittedClients.map(clientChoice), [permittedClients])
   const clientScopeKey = JSON.stringify([scopeUser?.id, boundClientId, scopeUser?.clientAccessMode, scopeUser?.assignedClientIds])
   const requestSequence = useRef(0)
+
+  // Opening Offers directly waits for setup in its template picker. Other
+  // recruitment views can prepare the selected client's defaults in the background.
+  const prepareDefaults = clientLoad === 'ready' && selectedClientId > 0
+    && !(quickMode && quickSection?.key === 'offers')
+    && permittedClients.some(client => Number(client.id) === selectedClientId && client.isActive)
+    && hasRecruitmentPermission(session?.user, 'recruitment.configuration.manage')
+  useEffect(() => {
+    if (!prepareDefaults) return
+    const controller = new AbortController()
+    void prepareMissingHiringDefaults(selectedClientId, controller.signal)
+    return () => controller.abort()
+  }, [clientScopeKey, selectedClientId, prepareDefaults])
 
   const load = useCallback(async (signal?: AbortSignal) => {
     // JD and ATS own their scoped queries; request-table data is not needed there.
