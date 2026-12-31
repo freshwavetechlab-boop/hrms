@@ -6,8 +6,8 @@ import { useWindowsMode } from '../../theme/workspaceMode'
 import type { InterviewQuestion, QuestionFormat } from '../../types/internalInterviews'
 import { getStudioBrief, getStudioPlan, saveStudioPlan, suggestStudioQuestion } from '../../services/internalInterviewService'
 import { belongsToJob, clearedQuestion, formatIssue, interviewLevels, issueAt, nextQuestionType, questionFormats, scenario,
-  seedQuestions, suggestedQuestion, usablePlan, type ScopedStudioBrief } from '../../services/interviewStudioDraft'
-import { InterviewChoicePreview, InterviewQuestionChoices, InterviewQuestionType } from '../InterviewQuestionChoices'
+  questionShare, seedQuestions, suggestedQuestion, usablePlan, type ScopedStudioBrief } from '../../services/interviewStudioDraft'
+import { InterviewChoicePreview, InterviewQuestionChoices, InterviewQuestionType, QuestionWeight } from '../InterviewQuestionChoices'
 import RecruitmentQEditorDrawer from './RecruitmentQEditorDrawer'
 import './InterviewStudio.css'
 
@@ -286,7 +286,7 @@ export default function InterviewStudio({ jobs, clientId, initialPositionId, onC
               <nav aria-label="Interview questions">
                 {questions.map((q, i) => <button key={i} type="button" disabled={busy} ref={i === index ? selected : null}
                   aria-current={i === index ? 'step' : undefined} onClick={() => select(i)}>
-                  <b>{i + 1}</b><span><strong>{q.questionType === 'MCQ' ? 'MCQ' : 'Open'} · {q.skill || 'New question'}</strong><small>{q.question || 'Write your own question'}</small></span>
+                  <b>{i + 1}</b><span><strong>{questionShare(q, questions)}% · {q.questionType === 'MCQ' ? 'MCQ' : 'Open'} · {q.skill || 'New question'}</strong><small>{q.question || 'Write your own question'}</small></span>
                   {issueAt(questions, i) && <em title={issueAt(questions, i)}>!</em>}
                 </button>)}
               </nav>
@@ -309,7 +309,9 @@ export default function InterviewStudio({ jobs, clientId, initialPositionId, onC
                   <label>Skill or topic<Input disabled={busy} maxLength={120} value={current.skill} placeholder="Enter a skill to generate a question"
                     onChange={e => update({ skill: e.target.value })} /></label>
                   {format === 'Mixed' && <InterviewQuestionType disabled={busy} question={current} onChange={patch => { setUndo(current); update(patch) }} />}
+                  <QuestionWeight disabled={busy} question={current} plan={questions} onChange={update} />
                 </div>
+                <small>Use weights from 1 to 100. A weight of 20 counts twice as much as 10. FrevoPilot suggests starting weights from this job’s skills and ATS settings.</small>
                 <label>Question<Input.TextArea disabled={busy} autoSize={{ minRows: 2, maxRows: 7 }} maxLength={2000}
                   value={current.question} onChange={e => update({ question: e.target.value })} /></label>
                 {current.questionType === 'MCQ' && <InterviewQuestionChoices disabled={busy} question={current} onChange={update} />}

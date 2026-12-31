@@ -1,3 +1,11 @@
+.iq-weight b { color:var(--q-accent,#1161a0); font-weight:600; }
+.studio-topic .iq-weight { flex:0 1 155px; min-width:125px; }
+.studio-topic .iq-weight input {
+  width:100%; min-height:36px; box-sizing:border-box; border:1px solid var(--q-line,#bdd4ec);
+  background:linear-gradient(#fff,#edf5ff); box-shadow:inset 0 2px 4px #174b7920;
+  border-radius:10px; font:inherit; color:#143859; padding:6px 10px;
+}
+.studio-topic .iq-weight input:focus-visible { outline:2px solid var(--q-accent,#1161a0); outline-offset:1px; }
 .studio-edit .iq-options, .studio-preview .iq-preview {
   min-width: 0; padding: 0; margin-inline: 0; border: 0; font-size: 13px; color: var(--q-ink);
 }

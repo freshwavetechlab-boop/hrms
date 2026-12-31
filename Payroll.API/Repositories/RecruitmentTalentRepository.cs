@@ -5656,8 +5656,10 @@ CREATE TABLE IF NOT EXISTS person_activity_events (
         public bool AllowReschedule { get; set; } = true;
     }
 
-    private sealed class PanelAggregateScore
+    internal sealed class PanelAggregateScore
     {
+        public long InterviewId { get; set; }
+        public int PanelUserId { get; set; }
         public decimal OverallScore { get; set; }
         public string PanelRole { get; set; } = "Panelist";
     }

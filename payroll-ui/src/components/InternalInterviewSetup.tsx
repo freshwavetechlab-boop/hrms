@@ -157,7 +157,7 @@ function RoomSetup({ context, onSaved, initial, savedRound, bankOnly = false, sp
           {matches.length > 0 && <details className="ir-wide ir-list" open={!count}>
             <summary>Choose saved questions · {selected.length} of {matches.length} selected</summary>
             {matches.map(q => <label key={q.id}><input type="checkbox" checked={selected.includes(q.id)} disabled={count >= 40 && !selected.includes(q.id)}
-              onChange={e => change({ questionIds: e.target.checked ? [...selected, q.id] : selected.filter(id => id !== q.id) })} /><span><strong>{q.questionType ?? 'Open'}</strong> · {q.skill} · {q.question}</span></label>)}
+              onChange={e => change({ questionIds: e.target.checked ? [...selected, q.id] : selected.filter(id => id !== q.id) })} /><span><strong>{q.questionType ?? 'Open'} · Weight {q.questionWeight ?? 10}</strong> · {q.skill} · {q.question}</span></label>)}
           </details>}
         </>}
         <details className="ir-wide ir-consent" open={!!(config.recordingEnabled || config.roomTranscriptEnabled)}>

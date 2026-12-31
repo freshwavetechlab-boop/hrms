@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { belongsToJob, interviewLevels, issueAt, roomConfiguration, roomQuestionSeeds, scenario, seedQuestions, usablePlan } from '../src/services/interviewStudioDraft.ts'
+import { belongsToJob, interviewLevels, issueAt, questionShare, roomConfiguration, roomQuestionSeeds, scenario, seedQuestions, suggestedQuestion, usablePlan } from '../src/services/interviewStudioDraft.ts'
 
 const job = {
   title: 'QA Engineer', experience: '3 years', profile: 'QA', description: 'Verify invoice reconciliation',
@@ -9,6 +9,19 @@ const job = {
   criteria: [{ code: 'requiredSkills', weight: 55 }, { code: 'certifications', weight: 15 }],
 }
 const seed = (data = job, language = 'en') => seedQuestions(data, 10, 50, language, 'Intermediate')
+test('job priorities are editable relative weights and stay with the question after regeneration', () => {
+  const qa = seed({ ...job, skills: [{ name: 'SQL', required: true, weight: 45 }, { name: 'QA', required: true }] })
+  const sql = qa.find(q => q.skill === 'SQL'), qaTopic = qa.find(q => q.skill === 'QA')
+  assert.equal(sql.questionWeight, 45)
+  assert.equal(qaTopic.questionWeight, 20)
+  assert.equal(qa.find(q => q.skill === 'ISTQB').questionWeight, 15)
+  assert.equal(qa.find(q => q.skill === 'Experience').questionWeight, 10)
+  assert.equal(questionShare(sql, [sql, qaTopic]), 69.2)
+  assert.equal(questionShare({}, [{}, {}]), 50)
+  const updated = suggestedQuestion({ ...sql, questionWeight: 75 }, { ...sql, question: 'New prompt?', questionWeight: 1 }, qa)
+  assert.equal(updated.questionWeight, 75)
+  for (const questionWeight of [-1, 0, 3.5, 101]) assert.match(issueAt([{ ...sql, questionWeight }], 0), /weight/)
+})
 test('switching from software testing to MBA Sales uses only this job and client', () => {
   const qa = seed()
   const sales = { ...job, title: 'MBA Sales Executive', skills: [], education: ['MBA'], certifications: [],

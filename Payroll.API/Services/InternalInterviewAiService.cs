@@ -71,7 +71,8 @@ public sealed class InternalInterviewLanguageModel(IConfiguration configuration,
 
 public sealed record InterviewDraftObservation(long QuestionEventId, long AnswerEventId, string Kind, string Note, string EvidenceQuote,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? CriterionQuote = null,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? VerificationQuestion = null);
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? VerificationQuestion = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? RubricBand = null);
 
 public sealed partial class InternalInterviewAiService(IInternalInterviewLanguageModel model)
 {
@@ -215,10 +216,15 @@ public sealed partial class InternalInterviewAiService(IInternalInterviewLanguag
                 An omitted detail is unknown. Do not treat a claim as verified or a gap as failure.
                 Each evidenceQuote must be copied verbatim from answer.Text, preserving negation. Include a short
                 exact criterionQuote from criteria if applicable. Never translate quotes. Omit unused fields.
-                Return {"observations":[]} if nothing is supported. No scores or decisions.
+                For a main question with criteria, classify the whole answer once in rubricBand.
+                "contradicted" = explicitly contradicts the core requirement. "limited" = relevant fragment only.
+                "partial" = some key steps supported, important gaps. "substantial" = core approach supported, minor gaps.
+                "complete" = all essential requirements supported. Explain the match or conflict in the first observation,
+                with both an evidenceQuote and criterionQuote. Use null if uncertain or unassessable or for follow-ups.
+                Return {"observations":[]} if nothing is supported. No numeric scores or decisions.
                 """,
             mainQuestion = mainQuestion?.Text, question = new { question.Id, question.Text }, answer = new { answer.Id, answer.Text }, criteria,
-            output = new { observations = new[] { new { kind = "skillEvidence|needsHumanReview", note = "reason", evidenceQuote = "answer excerpt",
+            output = new { rubricBand = "contradicted|limited|partial|substantial|complete|null", observations = new[] { new { kind = "skillEvidence|needsHumanReview", note = "reason", evidenceQuote = "answer excerpt",
                 criterionQuote = "criteria excerpt", verificationQuestion = "panel check for a gap?" } } } }, InterviewPromptJson);
         Require(FitsInterviewPrompt(prompt), "This answer and criteria exceed the interview input limit. Review the full answer manually. No partial answer was analyzed.", 422);
         var response = await model.GenerateAsync(prompt, Instruction, ct);
@@ -283,6 +289,12 @@ public sealed partial class InternalInterviewAiService(IInternalInterviewLanguag
             if (probe is not null) CheckDraftText(probe);
             result.Add(new(question.Id, answer.Id, kind, note, quote, criterion, probe));
         }
+        // Keep the existing array contract. Only the first, doubly grounded observation
+        // can carry a whole-answer classification. Never accept a model's numeric total.
+        if (question.QuestionEventId is null && result.Count > 0 && result[0].CriterionQuote is not null &&
+            response.TryGetProperty("rubricBand", out var band) && band.ValueKind == JsonValueKind.String &&
+            InterviewScoring.Level(band.GetString()) is not null)
+            result[0] = result[0] with { RubricBand = band.GetString() };
         return result;
     }
 }

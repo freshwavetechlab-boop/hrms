@@ -3,7 +3,7 @@ import { suggestRoundQuestion } from '../services/internalInterviewService'
 import { belongsToJob, clearedQuestion, formatIssue, issueAt, nextQuestionType, questionFormats } from '../services/interviewStudioDraft'
 import { WorkspaceIcon } from '../theme/WorkspaceTheme'
 import type { InternalInterviewConfiguration, InternalInterviewContext, InterviewQuestion } from '../types/internalInterviews'
-import { InterviewQuestionChoices, InterviewQuestionType } from './InterviewQuestionChoices'
+import { InterviewQuestionChoices, InterviewQuestionType, QuestionWeight } from './InterviewQuestionChoices'
 import './InterviewRoundQuestions.css'
 
 type Props = {
@@ -72,7 +72,7 @@ function RoundEditor({ context, config, bank, initial, onUse, onClose, autoGener
   function addManual() {
     if (!current || free < 1 || busy) return
     // Retain the version and evidence source issued for this round, never a job-bank identity.
-    setDrafts([...drafts, { ...current, id: 0, approach: 'Manual', skill: '', ...clearedQuestion(nextQuestionType(format, combined)) }])
+    setDrafts([...drafts, { ...current, id: 0, approach: 'Manual', skill: '', questionWeight: 10, ...clearedQuestion(nextQuestionType(format, combined)) }])
     setIndex(drafts.length)
     setError('')
   }
@@ -101,7 +101,7 @@ function RoundEditor({ context, config, bank, initial, onUse, onClose, autoGener
         if ((result.data.questionType ?? 'Open') !== questionType) throw new Error('FrevoPilot returned the wrong question type. Try again.')
         const problem = issue(result.data, previous, version)
         if (problem) throw new Error(problem)
-        rows[first + done] = result.data
+        rows[first + done] = replace === undefined ? result.data : { ...result.data, questionWeight: rows[replace].questionWeight ?? 10 }
         setDrafts([...rows])
         setIndex(first)
         if (replace === undefined) setCount(Math.max(1, amount - done - 1))
@@ -167,6 +167,7 @@ function RoundEditor({ context, config, bank, initial, onUse, onClose, autoGener
       <fieldset className="ir-grid" disabled={busy}>
         <label className={format === 'Mixed' ? '' : 'ir-wide'}>Skill or topic<input maxLength={120} value={current.skill} onChange={e => edit({ skill: e.target.value })} /></label>
         {format === 'Mixed' && <InterviewQuestionType question={current} onChange={edit} />}
+        <QuestionWeight question={current} plan={combined} onChange={edit} />
         <label className="ir-wide">Question<textarea rows={2} maxLength={2000} value={current.question} onChange={e => edit({ question: e.target.value })} /></label>
         {current.questionType === 'MCQ' && <InterviewQuestionChoices question={current} onChange={edit} />}
         <label className="ir-wide">Expected answer and evaluation criteria<textarea rows={3} maxLength={3000}

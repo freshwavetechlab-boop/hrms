@@ -46,6 +46,30 @@
 .ire-card p,.ire-card blockquote,.ire-detail h2 { white-space:pre-wrap; }
 .ire-pair .ire-card p { max-height:clamp(180px,31dvh,380px); overflow:auto; }
 .ire-card small { margin-top:auto; padding-top:3px; font-size:12px; }
+.ire-scoring { container-type:inline-size; grid-template-columns:minmax(0,1fr); }
+.ire-score-summary { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:12px; }
+.ire-score-summary > div {
+  display:grid; gap:4px; background:linear-gradient(125deg,#f9fcff,#e4f2ff); border:1px solid #c6def6;
+  border-radius:16px; padding:15px; color:#345672; font-weight:600;
+}
+.ire-score-summary > div:nth-child(2) { background:linear-gradient(125deg,#fafffe,#e0f7f3); border-color:#bce6df; }
+.ire-score-summary > div:last-child { background:linear-gradient(125deg,#fff,#efedff); border-color:#dad8ff; }
+.ire-score-summary strong { color:#103760; font-size:clamp(19px,3cqi,25px); font-variant-numeric:tabular-nums; }
+.ire-score-rows { display:grid; grid-template-columns:minmax(0,1fr); gap:6px; }
+.ire .ire-score-rows button {
+  display:grid; grid-template-columns:minmax(0,1fr) 112px 118px 16px; align-items:center; gap:12px;
+  text-align:left; padding:12px 15px; overflow-wrap:anywhere; font-variant-numeric:tabular-nums;
+}
+.ire-score-rows small { display:block; color:#4c6681; font-size:13px; font-weight:400; }
+.ire-scoring summary { cursor:pointer; font-weight:600; }
+.ire-scoring details p { margin-top:9px; }
+@container (max-width:640px) {
+  .ire-score-summary { grid-template-columns:1fr; gap:6px; }
+  .ire-score-summary > div { grid-template-columns:1fr auto; align-items:center; padding:10px 12px; }
+  .ire-score-summary small { grid-column:1/-1; }
+  .ire .ire-score-rows button { grid-template-columns:1fr 1fr 16px; padding:12px; gap:8px; }
+  .ire-score-rows button > span:first-child { grid-column:1/-1; }
+}
 .ire-choices { display:grid; gap:6px; padding:0; margin:0; list-style:none; }
 .ire-choices li { display:flex; align-items:baseline; flex-wrap:wrap; gap:5px 8px; border:1px solid var(--iv-edge); border-radius:10px; padding:8px 10px; background:#f7fbff; }
 .ire-choices span { flex:1 1 160px; min-width:0; overflow-wrap:anywhere; white-space:pre-wrap; }

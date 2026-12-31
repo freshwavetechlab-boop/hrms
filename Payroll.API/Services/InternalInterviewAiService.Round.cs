@@ -156,8 +156,11 @@ public sealed partial class InternalInterviewAiService
             ?? Rotate(job.Skills, turn)?.Name ?? Rotate(round.Skills, turn) ?? Rotate(job.Responsibilities, turn) ?? job.Title;
         var request = new StudioPrompt(Compact(focus, 120), input.Language, input.Difficulty, "", input.Index, input.Previous, input.QuestionType);
         var draft = await DraftQuestionAsync(job, request, ct, round);
+        var skill = job.Skills.FirstOrDefault(s => string.Equals(s.Name, request.Skill, StringComparison.OrdinalIgnoreCase));
         var question = new InterviewQuestion
         {
+            QuestionWeight = skill?.Weight > 0 ? (int)Math.Clamp(Math.Round(skill.Weight, MidpointRounding.AwayFromZero), 1, 100)
+                : skill?.Required == true ? 20 : 10,
             ClientId = job.ClientId, PositionId = job.PositionId, Skill = request.Skill, Difficulty = input.Difficulty,
             Language = input.Language, Question = draft.Question, EvaluationCriteria = draft.EvaluationCriteria,
             QuestionType = input.QuestionType, Options = draft.Options ?? [], CorrectOptionIndex = draft.CorrectOptionIndex,

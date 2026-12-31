@@ -1,12 +1,21 @@
 import { useId } from 'react'
 import type { InterviewQuestion, QuestionType } from '../types/internalInterviews'
-import { answerFields } from '../services/interviewStudioDraft'
+import { answerFields, questionShare } from '../services/interviewStudioDraft'
 import './InterviewQuestionChoices.css'
 
 type Props = {
   question: InterviewQuestion
   disabled?: boolean
   onChange: (patch: Partial<InterviewQuestion>) => void
+}
+
+export function QuestionWeight({ question, disabled, onChange, plan }: Props & { plan: InterviewQuestion[] }) {
+  const weight = question.questionWeight ?? 10
+  return <label className="iq-weight">
+    <span>Weight {plan.length > 1 && weight > 0 && weight <= 100 && <b>· {questionShare(question, plan)}% of set</b>}</span>
+    <input aria-label="Question weight" type="number" min="1" max="100" step="1" required disabled={disabled}
+      placeholder="1–100" value={weight || ''} onChange={event => onChange({ questionWeight: Number(event.target.value) })} />
+  </label>
 }
 
 export function InterviewQuestionType({ question, disabled, onChange }: Props) {

@@ -85,7 +85,14 @@ This change uses existing interview configuration JSON, session state, events an
 
 ## Additive migration
 
-The narrow migrator creates or upgrades the four interview tables. Existing banks gain one nullable JSON column, `recruitment_interview_questions.ChoicesJson`. Existing questions remain open-ended. On an existing installation, you can instead run [the MCQ upgrade](../Payroll.API/Database/InterviewChoices.sql) once on the intended MySQL database. Verify the column before saving a bank question. Drain rooms before rolling back to an older API or UI that cannot interpret multiple-choice questions.
+The narrow migrator creates or upgrades the four interview tables. On an existing installation, the equivalent individual MySQL scripts are [the MCQ upgrade](../Payroll.API/Database/InterviewChoices.sql) for missing `ChoicesJson` and [the question weight upgrade](../Payroll.API/Database/InterviewQuestionWeight.sql) for missing `QuestionWeight`. Run the relevant script before deploying the API and admin UI. Existing bank questions keep their type and receive equal weights of 10. Existing room snapshots are unchanged. Drain rooms before rolling back to an older API or UI that cannot interpret multiple-choice questions.
+
+### Check interview scoring
+
+1. In Interview Studio open a job, adjust the relative weights (whole numbers from 1 to 100) and save the job default. New suggestions use matching skill or ATS criterion weights where available. An unweighted required skill starts at 20 and other topics at 10. Check those starting values for the role. Editing weights does not rescore a previously configured room.
+2. Complete a consented AI or Hybrid round. Open **Interview report → AI evaluation report → Score comparison**. The panel member submits their usual feedback first. They can compare their own submitted score. A super admin sees the panel aggregate once all assigned feedback is present, using the interview’s average, median or chairperson rule.
+3. For a calculation check, a 60-weight open answer marked partial (2/4) and a 40-weight correct MCQ (4/4) give 70/100. Against 76 from the panel, the difference is −6 points. Follow-ups, activity signals and human discussion carry no extra marks. Missing answers, missing evidence and old open-answer reviews without a rubric band leave the total incomplete.
+4. Job validation reports the mean absolute gap and the signed AI minus panel gap, in points. It compares complete pairs from the current interview and at most 49 other retained rounds with the same job, question snapshot, asked order, mode, timing settings and panel method. Track the pair count and inspect disagreements. Agreement alone does not demonstrate predictive validity. No hiring status, ATS score or human feedback is changed by the report.
 
 After backup and explicit target verification, set the intended connection in the command environment and run:
 

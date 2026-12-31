@@ -37,6 +37,7 @@ public sealed partial class InternalInterviewRepository(IConfiguration configura
         // Upgrade only this feature's additive tables; also supports early local preview installs.
         foreach (var column in new[] {
             ("recruitment_interview_questions", "ChoicesJson", "JSON NULL"),
+            ("recruitment_interview_questions", "QuestionWeight", "INT NOT NULL DEFAULT 10"),
             ("recruitment_internal_interview_sessions", "ScheduledStartUtc", "DATETIME(6) NULL"),
             ("recruitment_internal_interview_sessions", "ScheduledEndUtc", "DATETIME(6) NULL"),
             ("recruitment_internal_interview_sessions", "MediaState", "VARCHAR(24) NOT NULL DEFAULT 'None'"),
@@ -198,18 +199,18 @@ public sealed partial class InternalInterviewRepository(IConfiguration configura
         {
             var affected = await db.ExecuteAsync("""
                 UPDATE recruitment_interview_questions SET Skill=@Skill,Difficulty=@Difficulty,Language=@Language,
-                Question=@Question,EvaluationCriteria=@EvaluationCriteria,FollowUpInstructions=@FollowUpInstructions,ChoicesJson=@ChoicesJson,
+                Question=@Question,EvaluationCriteria=@EvaluationCriteria,FollowUpInstructions=@FollowUpInstructions,ChoicesJson=@ChoicesJson,QuestionWeight=@QuestionWeight,
                 IsActive=@IsActive,UpdatedAtUtc=UTC_TIMESTAMP(6) WHERE Id=@Id AND ClientId=@ClientId AND PositionId=@PositionId
                 """, question, transaction);
             Require(affected > 0, "Question was not found in your permitted scope.", 404);
         }
         else question.Id = await db.ExecuteScalarAsync<long>("""
             INSERT INTO recruitment_interview_questions
-            (ClientId,PositionId,Skill,Difficulty,Language,Question,EvaluationCriteria,FollowUpInstructions,ChoicesJson,IsActive,CreatedByUserId,UpdatedAtUtc)
-            VALUES (@ClientId,@PositionId,@Skill,@Difficulty,@Language,@Question,@EvaluationCriteria,@FollowUpInstructions,@ChoicesJson,@IsActive,@UserId,UTC_TIMESTAMP(6));
+            (ClientId,PositionId,Skill,Difficulty,Language,Question,EvaluationCriteria,FollowUpInstructions,ChoicesJson,QuestionWeight,IsActive,CreatedByUserId,UpdatedAtUtc)
+            VALUES (@ClientId,@PositionId,@Skill,@Difficulty,@Language,@Question,@EvaluationCriteria,@FollowUpInstructions,@ChoicesJson,@QuestionWeight,@IsActive,@UserId,UTC_TIMESTAMP(6));
             SELECT LAST_INSERT_ID();
             """, new { question.ClientId, question.PositionId, question.Skill, question.Difficulty, question.Language, question.Question,
-                question.EvaluationCriteria, question.FollowUpInstructions, question.ChoicesJson, question.IsActive, UserId = user.Id }, transaction);
+                question.EvaluationCriteria, question.FollowUpInstructions, question.ChoicesJson, question.QuestionWeight, question.IsActive, UserId = user.Id }, transaction);
         return question;
     }
 

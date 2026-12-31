@@ -59,6 +59,8 @@ public sealed class InterviewRoomRequest : InternalInterviewConfiguration
 
 public sealed class InterviewQuestion
 {
+    // Relative units. Existing snapshots and unweighted questions use equal shares.
+    public int QuestionWeight { get; set; } = 10;
     public string QuestionType { get; set; } = "Open";
     public string[] Options { get; set; } = [];
     public int? CorrectOptionIndex { get; set; }

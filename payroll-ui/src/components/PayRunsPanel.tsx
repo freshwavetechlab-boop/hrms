@@ -1764,6 +1764,21 @@ function renderPayRunActions({ run, diagnostics, user, busy, action, leading, re
 
 const payrollReviewViews = ['Employees', 'Salary breakdown', 'Checks', 'Client billing'] as const
 
+function PayVarianceReason({ employee }: { employee: RunEmployee }) {
+  const [first, ...other] = employee.varianceReason?.split('\n').filter(Boolean) ?? []
+  if (!first) return <>—</>
+  if (!employee.netPayVariance) return <small>{first}</small>
+  return <div className="pay-variance-reason">
+    <span>{first}</span>
+    {other.length === 1 ? <span>{other[0]}</span> : other.length > 1 && (
+      <details>
+        <summary>{other.length} more changes</summary>
+        {other.map((reason, index) => <span key={index}>{reason}</span>)}
+      </details>
+    )}
+  </div>
+}
+
 function payrollRegisterColumns(selected: PayRun, review: ReturnType<typeof buildPayrollReviewIssues>, salaryRegisterColumns: Column<RunEmployee>[]) {
   const varianceBadge = (amount: number | undefined, percent: number | undefined, amountAlert = false) => amount == null ? '—'
     : <span className={`variance-badge ${Math.abs(percent ?? 0) >= 10 || amountAlert && Math.abs(amount) >= 5000 ? 'risk' : ''}`}>
@@ -1788,6 +1803,9 @@ function payrollRegisterColumns(selected: PayRun, review: ReturnType<typeof buil
     ...(selected.runType === 'Off Cycle' ? [] : [
       { key: 'previousNetPay', label: 'Previous month net', value: (row: RunEmployee) => row.previousNetPay, render: (row: RunEmployee) => row.previousNetPay == null ? '—' : money(row.previousNetPay) },
       { key: 'netPayVariance', label: 'Variance vs previous month', value: (row: RunEmployee) => row.netPayVariance, render: (row: RunEmployee) => varianceBadge(row.netPayVariance, row.variancePercent, true) },
+      { key: 'varianceReason', label: 'Why net pay changed', width: '320px', wrap: true, sortable: false, filterable: false,
+        value: (row: RunEmployee) => row.varianceReason, exportValue: (row: RunEmployee) => row.varianceReason?.replaceAll('\n', ' | ') ?? '',
+        render: (row: RunEmployee) => <PayVarianceReason employee={row} /> },
       { key: 'previousTwoMonthAverageNetPay', label: 'Prior 2-month net avg', value: (row: RunEmployee) => row.previousTwoMonthAverageNetPay,
         render: (row: RunEmployee) => row.previousTwoMonthAverageNetPay == null ? '—' : <>{money(row.previousTwoMonthAverageNetPay)}{(row.previousNetPay == null || row.previousSecondNetPay == null) && <small>1 saved month</small>}</> },
       { key: 'twoMonthAverageVariance', label: 'Variance vs 2-month avg', value: (row: RunEmployee) => row.twoMonthAverageVariance, render: (row: RunEmployee) => varianceBadge(row.twoMonthAverageVariance, row.twoMonthAverageVariancePercent) }
@@ -1854,7 +1872,7 @@ export function PayRunReview(p: {
   const calculated = !isHeld && !isProcessing && selected.status !== 'Failed'
   const componentDetailRows = useMemo(() => reviewView === 'Salary breakdown' ? buildPayrollComponentDetailRows(selected.employees) : [], [selected.employees, reviewView])
   const columns = payrollRegisterColumns(selected, review, [])
-  const employeeColumns = columns.filter(column => ['employeeName', 'blockingIssue', 'presentDays', 'payableDays', 'grossPay', 'deductions', 'netPay'].includes(String(column.key)))
+  const employeeColumns = columns.filter(column => ['employeeName', 'blockingIssue', 'presentDays', 'payableDays', 'grossPay', 'deductions', 'netPay', 'previousNetPay', 'netPayVariance', 'varianceReason'].includes(String(column.key)))
     .map(column => {
       if (column.key === 'employeeName') return { ...column, width: '205px', wrap: profileWarnings.size > 0, value: (row: RunEmployee) => `${row.employeeName} ${row.employeeCode}`,
         render: (row: RunEmployee) => <span className="payroll-review-person"><strong>{row.employeeName}</strong><small>{row.employeeCode}{row.isSkipped && ' · Skipped'}</small>

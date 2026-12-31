@@ -8,7 +8,7 @@ import { activityLabel } from '../services/interviewActivity'
 import { getInterviewFeedbackResult } from '../services/recruitmentTalentService'
 import { panelRecommendationLabel } from '../services/recruitmentInterviewEligibility'
 import { WorkspaceIcon } from '../theme/WorkspaceTheme'
-import type { InternalInterviewEvent, InternalInterviewView, InternalInterviewContext } from '../types/internalInterviews'
+import type { InternalInterviewEvent, InternalInterviewView, InternalInterviewContext, InterviewScorecard } from '../types/internalInterviews'
 import type { RecruitmentInterviewFeedback } from '../types/payroll'
 import { personName } from '../services/interviewParticipantHistory'
 import InterviewRecordingReview from './InterviewRecordingReview'
@@ -26,7 +26,7 @@ type ReviewProps = {
   onFeedback?: () => void
 }
 type Report = NonNullable<ReturnType<typeof buildInterviewReport>>
-type Tab = 'answers' | 'summary' | 'panel' | 'replay' | 'transcript' | 'activity'
+type Tab = 'answers' | 'summary' | 'scores' | 'panel' | 'replay' | 'transcript' | 'activity'
 const labels: Record<string, string> = {
   interviewSummary: 'Interview summary', answerSummary: 'Answer summary', skillEvidence: 'Skill evidence',
   needsHumanReview: 'Check with the panel', inconsistency: 'Clarification needed', crossAnswerInconsistency: 'Compare these answers',
@@ -266,6 +266,82 @@ function OpenHighlights({ report, completed, go }: { report: Report; completed: 
   </>
 }
 
+const gradeNames: Record<string, string> = {
+  correct: 'Correct', incorrect: 'Incorrect', unanswered: 'No answer', manual: 'Needs review', pending: 'Awaiting review',
+  contradicted: 'Contradicted', limited: 'Limited', partial: 'Partial', substantial: 'Substantial', complete: 'Complete',
+}
+const signed = (n: number) => (n > 0 ? '+' : '') + n
+
+function ScoreComparison({ client, events, report, go, onFeedback, feedbackLoading, feedbackError }: ReviewProps & {
+  report: Report; go: (id: number) => void
+}) {
+  const [card, setCard] = useState<InterviewScorecard>()
+  const [error, setError] = useState('')
+  const [revision, reload] = useState(0)
+  const reviews = events.filter(e => e.kind === 'ai-review').length
+  useEffect(() => {
+    let active = true
+    void client.scorecard().then(data => {
+      if (data.interviewId !== client.id || !data.panel) throw new Error('Scorecard unavailable.')
+      if (active) { setCard(data); setError('') }
+    }).catch(() => { if (active) { setCard(undefined); setError('Unable to load scores. Refresh to try again.') } })
+    return () => { active = false }
+  }, [client, revision, reviews])
+  const { panel, marks, gap, agreement } = card ?? {}
+  const count = marks?.items.filter(q => q.points != null).length ?? 0
+  const totalWeight = marks?.items.reduce((sum, q) => sum + q.weight, 0) ?? 0
+  return <section className="ire-section ire-scoring">
+    <div className="ire-panel-actions">
+      <h2>AI and panel scores</h2>
+      <button type="button" aria-label="Refresh scores" disabled={!card && !error}
+        onClick={() => { setCard(undefined); setError(''); reload(n => n + 1) }}><ReloadOutlined/></button>
+      {onFeedback && panel?.awaitingOwn && <button type="button" className="ire-primary" disabled={feedbackLoading} onClick={onFeedback}>
+        {feedbackLoading ? 'Opening…' : 'Give feedback'}
+      </button>}
+    </div>
+    {(error || feedbackError) && <p role="alert">{error || feedbackError}</p>}
+    {!error && !card && <p role="status">Checking submitted answers and panel feedback…</p>}
+    {panel?.awaitingOwn && <p className="ire-card">Submit your own feedback first to compare it with FrevoPilot.</p>}
+    {panel && marks && <>
+      <div className="ire-score-summary">
+        <div><span>FrevoPilot</span><strong>{marks.total == null ? 'Incomplete' : marks.total + ' / 100'}</strong>
+          <small>{count} of {marks.planned} main questions scored</small></div>
+        <div><span>{panel.method === 'Own' ? 'Your feedback' : 'Panel · ' + panel.method}</span>
+          <strong>{panel.total == null ? panel.required ? 'Pending' : 'Unavailable' : panel.total + ' / 100'}</strong>
+          <small>{panel.required ? panel.submitted + ' of ' + panel.required + ' submitted' : 'No feedback in your scope'}</small></div>
+        <div><span>AI minus human</span><strong>{gap == null ? '—' : signed(gap) + ' pts'}</strong>
+          <small>{gap == null ? 'Both scores required' : gap === 0 ? 'Scores match' : gap > 0 ? 'AI scored higher' : 'AI scored lower'}</small></div>
+      </div>
+      {marks.total == null && <p>Every planned main question needs a graded answer. Missing evidence stays unscored.</p>}
+      <div className="ire-score-rows">
+        {marks.items.map(item => {
+          const row = report.rows.find(r => r.question.id === item.questionEventId)
+          return <button type="button" key={item.questionEventId} disabled={!row} onClick={() => go(item.questionEventId)}>
+            <span><b>{row ? 'Q' + row.number + ' · ' : ''}{item.skill}</b><small>{row?.question.text}</small></span>
+            <span>Weight {item.weight}{marks.items.length === marks.planned && totalWeight > 0 && <small>{Math.round(item.weight * 1000 / totalWeight) / 10}% of total</small>}</span>
+            <span>{item.points != null && <b>{item.points} / 4</b>}<small>{gradeNames[item.result]}</small></span>
+            <RightOutlined/>
+          </button>
+        })}
+      </div>
+      <details className="ire-card">
+        <summary>How the weighted score works</summary>
+        <p>Open answers use the saved job criteria and a quote from the answer. The scale runs from 0 for an explicit contradiction through 1 limited, 2 partial, 3 substantial and 4 complete. MCQs earn 4 or 0 against the saved key.</p>
+        <p>Multiply each mark by its weight, divide the sum by the total weight and multiply by 25. Follow-ups and human discussion are available for review without extra marks.</p>
+      </details>
+      {agreement && <article className="ire-card">
+        <h3><WorkspaceIcon icon="history"/>Job validation · {agreement.pairs} paired {agreement.pairs === 1 ? 'interview' : 'interviews'}</h3>
+        {agreement.meanAbsoluteGap != null && agreement.meanSignedGap != null && <div className="ire-stats">
+          <span>Mean absolute gap <b>{agreement.meanAbsoluteGap} pts</b></span>
+          <span>Mean AI minus panel <b>{signed(agreement.meanSignedGap)} pts</b></span>
+        </div>}
+        <p>Includes complete pairs from this interview and up to 49 recent interviews for this job with matching questions, weights, timing and panel method. This measures agreement with reviewers. It does not establish hiring accuracy.</p>
+      </article>}
+      <p>For panel review only. Scores here never change the hiring decision.</p>
+    </>}
+  </section>
+}
+
 function PanelReview({ view, feedbackLoading, feedbackError, onFeedback }: ReviewProps) {
   const [version, reload] = useState(0)
   const [rows, setRows] = useState<RecruitmentInterviewFeedback[]>()
@@ -352,6 +428,9 @@ export default function InterviewEvidenceReview(props: ReviewProps) {
           <button type="button" aria-pressed={active === 'answers'} onClick={() => setTab('answers')}>Questions</button>
           <button type="button" aria-pressed={active === 'summary'} onClick={() => setTab('summary')}>{report.mcq.total ? 'Summary' : 'FrevoPilot summary'}</button>
         </>}
+        {report && completed && view.transcriptionConsent && view.applicationId > 0 && view.configuration.mode !== 'Human' &&
+          <button type="button" aria-pressed={active === 'scores'} onClick={() => setTab('scores')}>
+            <WorkspaceIcon icon="tasks"/>Score comparison</button>}
         {view.applicationId > 0 && <button type="button" aria-pressed={active === 'panel'} onClick={() => setTab('panel')}>
           <WorkspaceIcon icon="approvals"/>Panel review</button>}
         {report && view.applicationId > 0 && view.configuration.mode !== 'Human' &&
@@ -369,6 +448,8 @@ export default function InterviewEvidenceReview(props: ReviewProps) {
     </div>
     {report && active === 'answers' && <Questions rows={report.rows} selectedId={selected} go={go}/>}
     {report && active === 'summary' && <Highlights report={report} completed={completed} go={go}/>}
+    {report && active === 'scores' && completed && view.transcriptionConsent && view.configuration.mode !== 'Human' &&
+      <ScoreComparison key={view.interviewId + '-' + props.feedbackRevision} {...props} report={report} go={go}/>}
     {active === 'panel' && view.applicationId > 0 && <PanelReview key={props.feedbackRevision} {...props}/>}
     {active === 'activity' && <SessionActivity view={view} events={events}/>}
     {active === 'transcript' && transcript && <section className="ire-transcript" aria-label="FrevMeet transcript">

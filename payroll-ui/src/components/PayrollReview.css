@@ -85,6 +85,9 @@
 .regular-payroll-payment-plan small { color:var(--review-muted); font-weight:400; }
 .regular-payroll-payment-plan .regular-payroll-payment-plan-error { color:#a4263e; }
 .payroll-review-variance { color: #80521a; }
+.pay-variance-reason { display: grid; gap: 3px; line-height: 1.45; font-variant-numeric: tabular-nums; white-space: normal; overflow-wrap: anywhere; }
+.pay-variance-reason summary { color: var(--primary, #3155b5); cursor: pointer; font-weight: 600; }
+.pay-variance-reason details > span { display: block; margin-top: 4px; }
 .payroll-review-check-link { margin-inline-start: auto; padding: 5px 9px; border: 1px solid #e6dfed; border-radius: 7px; background: #fff; color: #4f3e83; font: inherit; font-weight: 650; cursor: pointer; }
 .payroll-review-check-link.is-clear { border-color: #cce4d5; background: #f0f8f3; color: #296247; }
 .payroll-review-panel { min-width: 0; padding: 0 14px 12px; border: 1px solid var(--review-border); border-radius: 13px; background: #fff; }

@@ -7,10 +7,20 @@ export type InternalInterviewConfiguration = {
   followUpLimit: number; recordingEnabled: boolean; transcriptionEnabled: boolean; roomTranscriptEnabled?: boolean; questionIds: number[];
 }
 export type InterviewQuestion = {
+  questionWeight?: number;
   questionType?: QuestionType; options?: string[]; correctOptionIndex?: number | null;
   id: number; clientId: number; positionId: number; skill: string; difficulty: string; language: string;
   question: string; evaluationCriteria: string; followUpInstructions: string; isActive: boolean;
   roundVersion?: string; approach?: string; evidenceSource?: string;
+}
+export type InterviewScorecard = {
+  interviewId: number
+  panel: { total: number | null; submitted: number; required: number; method: string; awaitingOwn: boolean }
+  marks?: { total: number | null; planned: number; items: {
+    questionEventId: number; skill: string; weight: number; result: string; points: number | null
+  }[] }
+  gap?: number | null
+  agreement?: { pairs: number; meanAbsoluteGap: number | null; meanSignedGap: number | null } | null
 }
 export type InternalInterviewContext = {
   interviewId: number; applicationId: number; clientId: number; positionId: number; candidateName: string;

@@ -68,13 +68,17 @@ public sealed class InternalInterviewRepositoryTests
             var question = await repository.SaveQuestionAsync(new() { ClientId = 20, PositionId = 10, Skill = "Testing", Question = "Explain an integration test.", EvaluationCriteria = "Describe boundaries and evidence." }, scheduler);
             Assert.True(question.Id > 0);
             var mcq = await repository.SaveQuestionAsync(new() { ClientId = 20, PositionId = 10, Skill = "Testing", Question = "Which test checks collaboration between components?",
-                QuestionType = "MCQ", Options = ["Unit", "Integration", "Load", "Accessibility"], CorrectOptionIndex = 1, EvaluationCriteria = "Integration covers the boundary." }, scheduler);
+                QuestionWeight = 35, QuestionType = "MCQ", Options = ["Unit", "Integration", "Load", "Accessibility"], CorrectOptionIndex = 1, EvaluationCriteria = "Integration covers the boundary." }, scheduler);
             var restored = (await repository.QuestionsAsync(10, scheduler)).Single(q => q.Id == mcq.Id);
             Assert.Equal(mcq.ChoicesJson, restored.ChoicesJson);
+            Assert.Equal(35, restored.QuestionWeight);
             var frozen = await repository.ConfigureAsync(7, new() { Mode = "AI", QuestionFormat = "MCQ", TranscriptionEnabled = true, QuestionIds = [mcq.Id] }, scheduler);
             restored.Options = ["Integration", "Unit", "Load", "Accessibility"];
             restored.CorrectOptionIndex = 0;
+            restored.QuestionWeight = 65;
             await repository.SaveQuestionAsync(restored, scheduler);
+            Assert.Equal(65, (await repository.QuestionsAsync(10, scheduler)).Single(q => q.Id == mcq.Id).QuestionWeight);
+            Assert.Equal(35, frozen.Questions.Single().QuestionWeight);
             Assert.Equal(0, (await repository.QuestionsAsync(10, scheduler)).Single(q => q.Id == mcq.Id).CorrectOptionIndex);
             Assert.Equal(1, frozen.Questions.Single().CorrectOptionIndex);
             await Assert.ThrowsAsync<InternalInterviewException>(() => repository.QuestionsAsync(11, scheduler));

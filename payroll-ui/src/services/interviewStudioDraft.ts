@@ -71,6 +71,8 @@ export function usablePlan(plan: StudioPlan) {
 
 export function issueAt(questions: InterviewQuestion[], index: number) {
   const q = questions[index]
+  const weight = q.questionWeight ?? 10
+  if (!Number.isInteger(weight) || weight < 1 || weight > 100) return 'Use a whole question weight between 1 and 100.'
   const key = (text: string) => text.normalize('NFKC').trim().replace(/\s+/g, ' ').toUpperCase()
   if (!q.skill?.trim() || !q.question?.trim() || !q.evaluationCriteria?.trim()) return 'Fill in the skill, question and expected answer.'
   if (q.questionType === 'MCQ') {
@@ -152,13 +154,27 @@ export function scenario(job: StudioBrief, skill: string, language: string, inde
   return { question, evaluationCriteria, followUpInstructions }
 }
 
+export function questionShare(q: InterviewQuestion, plan: InterviewQuestion[]) {
+  const total = plan.reduce((sum, row) => sum + (row.questionWeight ?? 10), 0)
+  return total ? Math.round(1000 * (q.questionWeight ?? 10) / total) / 10 : 0
+}
+
+function seedWeight(job: StudioBrief, topic: string) {
+  const skill = job.skills.find(s => s.name.trim().toLowerCase() === topic.trim().toLowerCase())
+  const criterion = ['Experience', 'अनुभव'].includes(topic) ? 'experience'
+    : job.education.length && topic === clean(job.education.join(' / '), 120) ? 'qualification'
+    : job.certifications.length && topic === clean(job.certifications.join(' / '), 120) ? 'certifications' : ''
+  const weight = skill?.weight || job.criteria.find(c => c.code === criterion)?.weight
+  return weight && weight > 0 ? Math.max(1, Math.min(100, Math.round(weight))) : skill?.required ? 20 : 10
+}
+
 export function seedQuestions(job: StudioBrief, clientId: number, positionId: number, language: string, difficulty: string, format: QuestionFormat = 'Open') {
   const hi = language === 'hi'
   const rows: InterviewQuestion[] = []
   const weight = (code: string) => job.criteria.find(c => c.code === code)?.weight ?? 0
   const add = (skill: string, question: string, evaluationCriteria: string, followUpInstructions: string) => {
     if (rows.some(q => q.question === question) || rows.length >= 10) return
-    rows.push({ id: 0, clientId, positionId, language, difficulty, skill: clean(skill, 120), question, evaluationCriteria, followUpInstructions, isActive: true })
+    rows.push({ id: 0, clientId, positionId, language, difficulty, skill: clean(skill, 120), questionWeight: seedWeight(job, skill), question, evaluationCriteria, followUpInstructions, isActive: true })
   }
   const experience = job.experience ? ` (${job.experience})` : ''
   if (weight('experience') || job.experience) add(hi ? 'अनुभव' : 'Experience',
@@ -221,7 +237,7 @@ export function roomQuestionSeeds(job: StudioBrief, clientId: number, positionId
     if (seeds[i]) return seeds[i]
     const offset = i - seeds.length
     const skill = clean(angles[Math.floor(offset / 3)] + ' · ' + (job.skills[i % job.skills.length]?.name || job.title), 120)
-    return { ...seeds[0], skill, ...scenario(job, skill, language, i, offset % 3) }
+    return { ...seeds[0], skill, questionWeight: seedWeight(job, job.skills[i % job.skills.length]?.name || job.title), ...scenario(job, skill, language, i, offset % 3) }
   })
   return applyFormat(rows, format)
 }

@@ -117,7 +117,7 @@ public sealed partial class InternalInterviewRepository
         {
             // Rebuilding an unchanged draft must not create another copy of the same bank entry.
             var same = previous.Questions.FirstOrDefault(q => (question.Id == 0 || q.Id == question.Id)
-                && q.Skill == question.Skill && q.Language == question.Language && q.Difficulty == question.Difficulty
+                && q.Skill == question.Skill && q.Language == question.Language && q.Difficulty == question.Difficulty && q.QuestionWeight == question.QuestionWeight
                 && q.Question == question.Question && q.EvaluationCriteria == question.EvaluationCriteria
                 && q.FollowUpInstructions == question.FollowUpInstructions && q.ChoicesJson == question.ChoicesJson);
             if (same != null && (question.Id != 0 || !draft.Questions.Any(other => other.Id == same.Id)))

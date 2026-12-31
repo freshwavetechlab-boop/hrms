@@ -1,6 +1,6 @@
 import { apiRequest, apiUrl, getJson, getJsonResult, postJson } from './apiClient'
 import type { ScopedStudioBrief, StudioPlan, StudioSuggestion } from './interviewStudioDraft'
-import type { InternalInterviewConfiguration, InternalInterviewContext, InternalInterviewEvent, InternalInterviewView, InterviewMediaGrant, InterviewQuestion } from '../types/internalInterviews'
+import type { InternalInterviewConfiguration, InternalInterviewContext, InternalInterviewEvent, InternalInterviewView, InterviewMediaGrant, InterviewQuestion, InterviewScorecard } from '../types/internalInterviews'
 
 export const internalInterviewRoot = '/api/recruitment/internal-interviews'
 const studio = (id: number, action: string) => `${internalInterviewRoot}/studio/${action}?positionId=${id}`
@@ -53,6 +53,7 @@ export class InterviewSessionClient {
     return data as T
   }
   status() { return this.request<InternalInterviewView>('') }
+  scorecard() { return this.request<InterviewScorecard>('/scorecard') }
   events(after = 0) { return this.request<InternalInterviewEvent[]>(`/events?after=${after}`) }
   consent(recording: boolean, transcription: boolean, noticeVersion: string, roomTranscript = false) { return this.request<InternalInterviewView>('/consent', { recording, transcription, noticeVersion, roomTranscript }) }
   command(action: string, revision: number, sectionSkill?: string) { return this.request<InternalInterviewView>('/command', { action, revision, sectionSkill }) }

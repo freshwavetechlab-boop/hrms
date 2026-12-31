@@ -73,6 +73,8 @@ public static class InternalInterviewEndpoints
         });
         admin.MapGet("/{id:long}/context", async (long id, InternalInterviewRepository repository, HttpContext context) =>
             Results.Ok(await repository.GetContextAsync(id, User(context))));
+        admin.MapGet("/{id:long}/scorecard", async (long id, InternalInterviewRepository repository, HttpContext context) =>
+            Results.Ok(await repository.ScorecardAsync(id, User(context))));
         admin.MapGet("/dashboard", async (InternalInterviewRepository repository, RecruitmentTalentRepository interviews, HttpContext context) =>
         {
             var user = User(context);

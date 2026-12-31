@@ -4,7 +4,7 @@ import { getStudioBrief, saveInterviewQuestion, suggestStudioQuestion } from '..
 import { belongsToJob, clearedQuestion, formatIssue, interviewLevels, issueAt, nextQuestionType, questionFormats,
   roomQuestionSeeds, suggestedQuestion, type StudioBrief } from '../services/interviewStudioDraft'
 import type { InternalInterviewConfiguration, InternalInterviewContext, InterviewQuestion, QuestionFormat } from '../types/internalInterviews'
-import { InterviewQuestionChoices, InterviewQuestionType } from './InterviewQuestionChoices'
+import { InterviewQuestionChoices, InterviewQuestionType, QuestionWeight } from './InterviewQuestionChoices'
 
 type Props = {
   context: InternalInterviewContext
@@ -174,6 +174,7 @@ export default function InterviewRoomBank({ context, config, questions, onChange
       <fieldset disabled={busy} className="ir-grid">
         <label className={!batch || batch === 'Mixed' ? '' : 'ir-wide'}>Skill or topic<input maxLength={120} value={q.skill} onChange={e => edit({ skill: e.target.value })} /></label>
         {(!batch || batch === 'Mixed') && <InterviewQuestionType question={q} onChange={edit} />}
+        <QuestionWeight question={q} plan={drafts} onChange={edit} />
         <label>Question level<select value={q.difficulty} disabled={!!batch} onChange={e => edit({ difficulty: e.target.value })}>{interviewLevels.map(item => <option key={item}>{item}</option>)}</select></label>
         <label>Question language<select value={q.language} disabled={!!batch} onChange={e => edit({ language: e.target.value })}><option value="en">English</option><option value="hi">Hindi</option></select></label>
         <label className="ir-wide">Question<textarea rows={2} maxLength={2000} value={q.question} onChange={e => edit({ question: e.target.value })} /></label>

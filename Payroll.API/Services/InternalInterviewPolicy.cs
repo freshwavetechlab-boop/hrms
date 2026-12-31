@@ -45,7 +45,11 @@ public static class InternalInterviewPolicy
     internal static void ValidateQuestionFormat(InternalInterviewConfiguration config, IReadOnlyList<InterviewQuestion> questions)
     {
         if (config.Mode == "Human") return;
-        foreach (var q in questions) ValidateChoiceSet(q);
+        foreach (var q in questions)
+        {
+            ValidateChoiceSet(q);
+            ValidateWeight(q);
+        }
         var included = questions.Take(config.MaxQuestions).ToArray();
         var mcqs = included.Count(q => q.QuestionType == "MCQ");
         Require(config.QuestionFormat switch
@@ -81,8 +85,12 @@ public static class InternalInterviewPolicy
             "Only multiple-choice questions can include choices or an answer key.");
     }
 
+    private static void ValidateWeight(InterviewQuestion question) =>
+        Require(question.QuestionWeight is >= 1 and <= 100, "Use a whole question weight between 1 and 100.");
+
     public static void ValidateQuestion(InterviewQuestion question, bool roomOnly = false)
     {
+        ValidateWeight(question);
         ValidateChoiceSet(question);
         Require(roomOnly || (question.Id >= 0 && question.RoundVersion is null && question.Approach is null && question.EvidenceSource is null),
             "Private interview questions cannot be saved to the shared job bank.");

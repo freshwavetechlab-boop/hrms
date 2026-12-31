@@ -2624,16 +2624,27 @@ WHERE r.Id = @PayRunId;", new { PayRunId = payRunId }, transaction);
         if (PreviousRegularPayrollPeriods(payRun) is not { } periods || payRun.Employees.Count == 0) return;
         var employeeIds = payRun.Employees.Where(employee => !employee.IsSkipped).Select(employee => employee.EmployeeId).Distinct().ToArray();
         var snapshots = employeeIds.Length == 0 ? [] : (await connection.QueryAsync<PriorRegularNetSnapshot>(@"
-SELECT p.EmployeeId, r.PayPeriod, r.Id RunId, p.Id ResultId, r.Status, p.NetPay
+SELECT p.EmployeeId, r.PayPeriod, r.Id RunId, p.Id ResultId, r.Status, p.NetPay,
+       p.PayableDays, p.GrossPay, p.OneTimeEarnings, p.StatutoryDeductions, p.OneTimeDeductions,
+       CASE WHEN r.PayPeriod = @Last THEN CAST(p.DetailsJson AS CHAR) END AS DetailsJson
 FROM payrunemployees p JOIN payruns r ON r.Id = p.PayRunId AND r.ClientId = p.ClientId
 WHERE r.ClientId = @ClientId AND r.RunType = 'Regular' AND p.IsSkipped = FALSE
   AND r.PayPeriod IN @Periods AND p.EmployeeId IN @EmployeeIds
   AND r.Status IN ('Draft', 'Pending Approval', 'Approved', 'Partially Paid', 'Paid');",
-            new { payRun.ClientId, Periods = new[] { periods.Last, periods.SecondLast }, EmployeeIds = employeeIds })).AsList();
+            new { payRun.ClientId, periods.Last, Periods = new[] { periods.Last, periods.SecondLast }, EmployeeIds = employeeIds })).AsList();
         ApplyPreviousRunComparison(payRun, snapshots);
     }
 
-    internal sealed record PriorRegularNetSnapshot(int EmployeeId, string PayPeriod, int RunId, int ResultId, string Status, decimal NetPay);
+    internal sealed record PriorRegularNetSnapshot(int EmployeeId, string PayPeriod, int RunId, int ResultId, string Status, decimal NetPay)
+    {
+        public PriorRegularNetSnapshot() : this(0, "", 0, 0, "", 0) { }
+        public decimal? PayableDays { get; init; }
+        public decimal GrossPay { get; init; }
+        public decimal OneTimeEarnings { get; init; }
+        public decimal StatutoryDeductions { get; init; }
+        public decimal OneTimeDeductions { get; init; }
+        public string? DetailsJson { get; init; }
+    }
 
     private static (string Last, string SecondLast)? PreviousRegularPayrollPeriods(PayRun payRun)
     {
@@ -2652,7 +2663,7 @@ WHERE r.ClientId = @ClientId AND r.RunType = 'Regular' AND p.IsSkipped = FALSE
                 "Approved" or "Partially Paid" or "Paid" => 2,
                 "Pending Approval" => 1,
                 _ => 0
-            }).ThenByDescending(snapshot => snapshot.RunId).ThenByDescending(snapshot => snapshot.ResultId).First().NetPay);
+            }).ThenByDescending(snapshot => snapshot.RunId).ThenByDescending(snapshot => snapshot.ResultId).First());
         foreach (var employee in payRun.Employees)
         {
             if (employee.IsSkipped)
@@ -2661,8 +2672,10 @@ WHERE r.ClientId = @ClientId AND r.RunType = 'Regular' AND p.IsSkipped = FALSE
                 continue;
             }
 
-            var hasLast = saved.TryGetValue((employee.EmployeeId, periods.Last), out var last);
-            var hasSecond = saved.TryGetValue((employee.EmployeeId, periods.SecondLast), out var second);
+            var hasLast = saved.TryGetValue((employee.EmployeeId, periods.Last), out var previous);
+            var hasSecond = saved.TryGetValue((employee.EmployeeId, periods.SecondLast), out var older);
+            var last = previous?.NetPay ?? 0;
+            var second = older?.NetPay ?? 0;
             var average = hasLast && hasSecond ? decimal.Round((last + second) / 2, 2)
                 : hasLast ? last : hasSecond ? second : (decimal?)null;
             employee.PreviousNetPay = hasLast ? last : null;
@@ -2674,8 +2687,7 @@ WHERE r.ClientId = @ClientId AND r.RunType = 'Regular' AND p.IsSkipped = FALSE
             employee.TwoMonthAverageVariancePercent = average is null or 0 ? null : decimal.Round((employee.NetPay - average.Value) / average.Value * 100, 2);
             employee.VarianceReason = !hasLast ? "No saved regular payroll for the previous month" :
                 employee.NetPay == last ? "No change" :
-                Math.Abs(employee.NetPay - last) > Math.Abs(last) * 0.1m ? "Material net pay variance against the previous month" :
-                "Minor payroll movement";
+                ExplainNetPayChange(previous!, employee);
         }
     }
 
