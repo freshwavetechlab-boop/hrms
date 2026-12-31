@@ -123,6 +123,8 @@ public sealed partial class RecruitmentQuickRepository
             var (locationId, location) = sameLocation ? (current.BranchId, current.JobLocation)
                 : await ResolveBulkWorkLocationAsync(db, role, item.Window, user);
             var metadata = BulkHiringMetadata(current.SourceParsedJson);
+            if (current.BusinessJustification != role.Description && metadata.ContainsKey("responsibilities"))
+                metadata["responsibilities"] = JsonSerializer.SerializeToNode(SplitDuties(role.Description));
             if (metadata["quickRecruitment"] is not JsonObject screening)
             {
                 screening = new();

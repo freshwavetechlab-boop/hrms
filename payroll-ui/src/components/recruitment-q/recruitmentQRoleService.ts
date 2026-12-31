@@ -20,6 +20,7 @@ export type RecruitmentQRoleRequest = {
   requesterUserId: number
   notes?: string
   description: string
+  responsibilities?: string[]
   passScore: number
   rejectScore: number
   skills?: string[]

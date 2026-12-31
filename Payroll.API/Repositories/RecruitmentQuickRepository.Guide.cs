@@ -135,7 +135,6 @@ public sealed partial class RecruitmentQuickRepository
         if (openings.Count == 1 && int.TryParse(openings[0].Groups["count"].Value, out var count) && count > 0)
             values["openings"] = (decimal)count;
         var years = Years.Matches(brief);
-        var experienceLine = "";
         if (years.Count == 1)
         {
             var match = years[0];
@@ -146,15 +145,24 @@ public sealed partial class RecruitmentQuickRepository
                 values["experienceMin"] = min;
                 if (match.Groups["max"].Success) values["experienceMax"] = max;
                 else values.Remove("experienceMax");
-                var experience = FormatExperience(min, max == min ? null : max);
-                experienceLine = $" Candidates should have {experience} of relevant experience.";
             }
         }
-        if (Text("duties", 1000) is { Length: > 0 } duties && values.TryGetValue("title", out var title))
+        // Local models sometimes emit an array or a summary instead of a duties
+        // string. Keep the actual work in the draft in either shape.
+        string Lines(string key)
         {
-            var team = values.TryGetValue("department", out var department) ? $" on the {department} team" : "";
-            var place = values.TryGetValue("location", out var location) ? $" in {location}" : "";
-            values["description"] = $"We are hiring for the position of {title}{team}{place}. {duties.TrimEnd('.')}.{experienceLine}";
+            if (!payload.TryGetProperty(key, out var node) || node.ValueKind != JsonValueKind.Array) return Text(key, 2000);
+            return string.Join(". ", node.EnumerateArray().Where(s => s.ValueKind == JsonValueKind.String)
+                .Select(s => AgenticSuggestionService.Clean(s.GetString(), 400).TrimEnd('.')).Where(s => s.Length > 0).Take(12));
+        }
+        var duties = Lines("duties");
+        if (duties.Length == 0) duties = Lines("responsibilities");
+        var summary = new[] { "description", "aboutTheJob", "summary", "roleSummary" }.Select(Lines).FirstOrDefault(s => s.Length > 0);
+        if (duties.Length > 0 || summary != null)
+        {
+            var work = duties.Length > 0 ? duties : summary!;
+            values["description"] = WordCount(summary) >= 30 ? summary! : DescribeRole(values, work);
+            values["responsibilities"] = SplitDuties(work);
         }
         foreach (var key in new[] { "skills", "preferredSkills" })
         {
@@ -180,10 +188,39 @@ public sealed partial class RecruitmentQuickRepository
         return values;
     }
 
+    private static string LowerFirst(string s) => s.Split(' ')[0].All(char.IsUpper) ? s : char.ToLowerInvariant(s[0]) + s[1..];
+
+    private static string DescribeRole(Dictionary<string, object> fields, string work, string purpose = "")
+    {
+        if (!fields.TryGetValue("title", out var title)) return work;
+        var team = fields.TryGetValue("department", out var department) ? $" on the {department} team" : "";
+        var place = fields.TryGetValue("location", out var location) ? $" in {location}" : "";
+        var experience = fields.TryGetValue("experienceMin", out var min)
+            ? $" This role calls for {FormatExperience((decimal)min, fields.GetValueOrDefault("experienceMax") as decimal?)} of relevant experience." : "";
+        var body = $"{work.TrimEnd('.')}.{(purpose.Length == 0 ? "" : " " + purpose)}{experience}";
+        var article = Regex.IsMatch((string)title, @"^(?:[AEIOU][a-z]|[AEFHILMNORSX][A-Z]\b)") ? "an" : "a";
+        var intro = $"Join us as {article} {title}{team}{place}.";
+        // An en-dash experience range can be counted as either one or two words.
+        if (WordCount($"{intro} {body}") < 30 || $"{intro} {body}".Split(' ', StringSplitOptions.RemoveEmptyEntries).Length < 30)
+            intro = $"We are looking for a new colleague to join us as {article} {title}{team}{place}.";
+        return $"{intro} {body}";
+    }
+
+    // Split only on a new action, not on noun lists such as "customers and suppliers".
+    internal static string[] SplitDuties(string work)
+    {
+        const string verbs = @"test|document|verify|use|visit|develop|reconcile|post|track|prepare|diagnose|resolve|count|record|demonstrate|plan|open|review|analyze|build|maintain|report|monitor|process|manage|check|audit|fix|design|write|implement|debug|support|meet|investigate|automate|coordinate|escalate|validate|identify|reproduce|update|create|deliver|handle";
+        const RegexOptions options = RegexOptions.IgnoreCase | RegexOptions.CultureInvariant;
+        return Regex.Split(work, @"(?:\.\s+|[\r\n;]+|(?:,\s*(?:and\s+)?|\s+and\s+)(?=(?:" + verbs + @")\s))", options)
+            .Select(s => Regex.Replace(s.Trim().TrimEnd('.'), @"^(?:in this role,?\s+)?(?:(?:you|they) will |this role involves )", "", options))
+            .Where(s => s.Length > 0 && !Regex.IsMatch(s, @"^(?:join us as |we are hiring |we are looking for a new colleague |this role calls for |candidates should have |the goal is )", options))
+            .Select(s => char.ToUpperInvariant(s[0]) + s[1..]).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+    }
+
     internal static string? AnnualBudgetFromBrief(string brief)
     {
         const RegexOptions options = RegexOptions.IgnoreCase | RegexOptions.CultureInvariant;
-        if (Regex.IsMatch(brief, @"\b(?:monthly|per\s+month|p\.?m|usd|eur|gbp)\b|/\s*(?:mo|month)\b|महीन|मासिक|[$€£]", options)) return null;
+        if (Regex.IsMatch(brief, @"\b(?:usd|eur|gbp)\b|[$€£]", options)) return null;
         const string money = @"\d+(?:,\d{2,3})*(?:\.\d{1,2})?";
         const string unit = @"(?:lpa|lakhs?|lacs?|लाख)";
         const string currency = @"(?:₹|INR|Rs\.?)";
@@ -194,6 +231,11 @@ public sealed partial class RecruitmentQuickRepository
             var lakhs = m.Groups["u"].Success;
             if (!lakhs && !m.Groups["currency"].Success && !m.Groups["annual"].Success
                 && !Regex.IsMatch(brief[..m.Index], @"(?:salary|budget|ctc|वेतन|बजट)\s*[:=]?\s*$", options)) continue;
+            // A monthly reporting duty is unrelated to the pay period. Check only
+            // the qualifiers attached to this amount, on either side of it.
+            const string monthly = @"(?:monthly\b|per\s+month\b|p\.?m\b|/\s*(?:mo|month)\b|महीने?|मासिक|प्रति\s*माह)";
+            if (Regex.IsMatch(brief[..m.Index], monthly + @"(?:\s+(?:salary|pay|ctc|budget|compensation|of|is|वेतन|बजट)){0,4}\s*[:=-]?\s*$", options)
+                || Regex.IsMatch(brief[(m.Index + m.Length)..], @"^\s*(?:\(\s*)?" + monthly, options)) return null;
             var min = m.Groups["min"].Value;
             var max = m.Groups["max"].Value;
             var text = min + (max.Length > 0 ? "-" + max : "") + (lakhs ? " LPA" : "");

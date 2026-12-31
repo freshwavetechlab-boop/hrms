@@ -71,6 +71,7 @@
 .role-guide .role-guide-tip { padding: 7px 10px; color: #115f83; background: #e7f7ff; border-radius: 9px; }
 .role-guide .role-review { display: grid; gap: 8px; color: var(--q-ink); font-size: 14px; overflow-wrap: anywhere; }
 .role-review p { margin: 0; white-space: pre-wrap; max-height: 140px; overflow: auto; }
+.role-guide .role-review ul { margin: 4px 0 0; padding-inline-start: 20px; line-height: 1.5; }
 .role-questions summary { color: var(--q-accent); cursor: pointer; font-weight: 650; }
 .role-questions ol { max-height: 180px; overflow: auto; padding-left: 23px; }
 .role-questions li + li { margin-top: 8px; }

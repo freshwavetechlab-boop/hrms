@@ -18,7 +18,7 @@ import { WorkspaceIcon } from '../../theme/WorkspaceTheme'
 import RoleGuideCard, { PublicationChoice, RoleQuestions } from './RoleGuideCard'
 import {
   annualBudget, experienceYears, guideSteps, minimumDescriptionWords, missingRoleSteps, publicationReady,
-  replacementFields, roleDescriptionFromSource, roleSeedValues, salaryFormat, suggestedFields, suggestedThresholds, upperText, wordCount,
+  replacementFields, roleDescriptionFromSource, roleSeedValues, salaryFormat, suggestedDuties, suggestedFields, suggestedThresholds, upperText, wordCount, type RoleSuggestion,
   type GuideStep, type RoleFields, type RolePublication, type RoleSeed,
 } from './roleGuide'
 
@@ -96,6 +96,7 @@ export default function RecruitmentQRoleEditor({ clientId, clientName, view, gui
   const sourceRequest = useRef(0)
   const uploadInput = useRef<HTMLInputElement>(null)
   const [brief, setBrief] = useState('')
+  const [generatedRole, setGeneratedRole] = useState<RoleSuggestion>()
   const [criteria, setCriteria] = useState('')
   const [dictating, setDictating] = useState(false)
   const [inBackground, setInBackground] = useState(false)
@@ -117,6 +118,7 @@ export default function RecruitmentQRoleEditor({ clientId, clientName, view, gui
   const values: Partial<RoleFields> = Form.useWatch([], form) || {}
   const missing = missingRoleSteps(values, requestOptions)
   const description = values.description || ''
+  const duties = suggestedDuties(generatedRole, values)
   const words = wordCount(description)
   const busy = saving || sourceReading || (thinking && !inBackground)
   const showAts = step === 'ats'
@@ -272,13 +274,16 @@ export default function RecruitmentQRoleEditor({ clientId, clientName, view, gui
         } else if (values) {
           const budget = annualBudget(values.salaryBudget)!
           const location = upperText(values.location)
-          const matchedLocations = locations.filter(row => [locationLabel(row), upperText(row.city)].includes(location))
+          // Only bind a specific office by name. The server resolves city-only
+          // input against the full, current set of permitted work locations.
+          const matchedLocations = locations.filter(row => upperText(row.name) === location)
           response = await createRecruitmentQRole({
             clientId, requestKey, ...budget,
             title: values.title.trim(), department: upperText(values.department), location,
             workLocationId: matchedLocations.length === 1 ? matchedLocations[0].id : undefined,
             workOrderId: values.workOrderId, openings: values.openings, experienceMin: values.experienceMin, experienceMax: values.experienceMax,
             priority: values.priority, requesterUserId: values.requesterUserId, notes: values.notes?.trim(), description: values.description.trim(),
+            responsibilities: suggestedDuties(generatedRole, values),
             passScore: thresholds[1], rejectScore: thresholds[0], skills: terms(guided ? values.skills : sourceDetails?.requiredSkills),
             preferredSkills: terms(guided ? values.preferredSkills : sourceDetails?.preferredSkills),
             skillsReviewed: guided && (reviewedSkills.current || edited.current.has('preferredSkills')),
@@ -323,7 +328,8 @@ export default function RecruitmentQRoleEditor({ clientId, clientName, view, gui
     setStep(missingRoleSteps(form.getFieldsValue(), requestOptions)[0] ?? 'review')
   }
 
-  function applySuggestions(patch: Partial<RoleFields>) {
+  function applySuggestions(patch: Partial<RoleFields>, source?: RoleSuggestion) {
+    setGeneratedRole(patch.description ? source : undefined)
     const city = locations.length === 1 ? locations[0] : locations.find(row => row.isPrimary)
     if (!scoreRevision.current) setThresholds([30, 60])
     setCriteria('')
@@ -373,7 +379,7 @@ export default function RecruitmentQRoleEditor({ clientId, clientName, view, gui
         form.setFieldsValue(patch)
         for (const k of Object.keys(patch) as (keyof RoleFields)[]) edited.current.add(k)
         setDirty(true)
-      } else if (Object.keys(patch).length) applySuggestions(patch)
+      } else if (Object.keys(patch).length) applySuggestions(patch, result)
       if (scores) setThresholds(scores)
       if (withAts) setStep('ats')
       setTip(scores === null ? 'Check both cutoffs. The shortlist score must be higher than the rejection score.'
@@ -458,7 +464,7 @@ export default function RecruitmentQRoleEditor({ clientId, clientName, view, gui
         <Form.Item hidden={!all && step !== 'description'} name="description" label="About the job" className="recruitment-q-field-wide" extra={`${words} / ${minimumDescriptionWords} words minimum`} rules={[
           { required: true, whitespace: true, message: 'Describe the job in at least 30 words.' },
           { validator: (_rule, value) => !value || wordCount(value) >= minimumDescriptionWords ? Promise.resolve() : Promise.reject(new Error('Write at least 30 words about the job.')) },
-        ]}><Input.TextArea rows={3} maxLength={8000} /></Form.Item>
+        ]}><Input.TextArea autoSize={{ minRows: 4, maxRows: 10 }} maxLength={8000} /></Form.Item>
         {guided && <Form.Item hidden={!all && !showAts && step !== 'skills'} name="skills" label="Required skills" className="recruitment-q-field-wide">
           <Input.TextArea autoSize={{ minRows: 2, maxRows: 4 }} placeholder="Separate skills with commas" maxLength={2000} />
         </Form.Item>}
@@ -569,7 +575,10 @@ export default function RecruitmentQRoleEditor({ clientId, clientName, view, gui
       {review && <>
         <div className="role-review">
           <b>{values.title} · {values.openings} opening{values.openings === 1 ? '' : 's'}</b>
+          <strong>About the job</strong>
           <p>{description}</p>
+          {!!duties.length && <div><strong>Responsibilities</strong>
+            <ul>{duties.map(duty => <li key={duty}>{duty}</li>)}</ul></div>}
           {values.skills && <p>Required skills · {values.skills}</p>}
           {values.preferredSkills && <p>Preferred skills · {values.preferredSkills}</p>}
           <div className="role-extras"><b>Set up ATS for this role?</b>

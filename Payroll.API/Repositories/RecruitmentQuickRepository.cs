@@ -179,8 +179,29 @@ ORDER BY (Status='Published') DESC,(Status='Draft') DESC,Id DESC LIMIT 1", new {
             SalaryMin = role.SalaryMin, SalaryMax = role.SalaryMax, ExperienceRange = FormatExperience(role.ExperienceMin, role.ExperienceMax),
             RequiredSkills = string.Join("\n", skills), PreferredSkills = string.Join("\n", preferred),
             Qualification = Clean(role.Qualification), Certifications = Clean(role.Certifications),
-            SourceParsedJson = JsonSerializer.Serialize(new { quickRecruitment = new { passScore = role.PassScore, rejectScore = role.RejectScore, experienceMin = role.ExperienceMin, experienceMax = role.ExperienceMax, skills, preferredSkills = preferred } })
+            SourceParsedJson = RoleMetadata(role, skills, preferred)
         };
+    }
+
+    internal static string RoleMetadata(SaveRecruitmentQuickRole role, IEnumerable<string> skills, IEnumerable<string> preferred)
+    {
+        var responsibilities = CleanList(role.Responsibilities);
+        return JsonSerializer.Serialize(new
+        {
+            responsibilities,
+            quickRecruitment = new { passScore = role.PassScore, rejectScore = role.RejectScore, experienceMin = role.ExperienceMin, experienceMax = role.ExperienceMax, skills, preferredSkills = preferred }
+        });
+    }
+
+    internal static string[] SavedDuties(string? metadata, string description)
+    {
+        if (BulkHiringMetadata(metadata ?? "")["responsibilities"] is System.Text.Json.Nodes.JsonArray list)
+        {
+            var saved = CleanList(list.OfType<System.Text.Json.Nodes.JsonValue>()
+                .Select(item => item.TryGetValue<string>(out var value) ? value : ""));
+            if (saved.Count > 0) return saved.ToArray();
+        }
+        return SplitDuties(description) is { Length: > 0 } duties ? duties : [description];
     }
 
     private async Task<(int Id, string Name)> ResolveWorkLocationAsync(MySqlConnection db, SaveRecruitmentQuickRole role, AuthUser user)
@@ -191,13 +212,11 @@ ORDER BY (Status='Published') DESC,(Status='Draft') DESC,Id DESC LIMIT 1", new {
         {
             var selected = allowed.FirstOrDefault(row => row.Id == role.WorkLocationId)
                 ?? throw new InvalidOperationException("Select an active work location you can access for this client.");
-            return (selected.Id, selected.Name);
+            return (selected.Id, PostingLabel(selected, city));
         }
 
-        bool Matches(string value) => string.Equals(value.Trim(), city, StringComparison.OrdinalIgnoreCase);
-        var matches = allowed.Where(row => Matches(row.Name)).ToList();
-        if (matches.Count == 0) matches = allowed.Where(row => Matches(row.City)).ToList();
-        if (matches.Count == 1) return (matches[0].Id, matches[0].Name);
+        var matches = MatchingLocations(allowed, city);
+        if (matches.Count == 1) return (matches[0].Id, PostingLabel(matches[0], city));
         if (RecruitmentAccessScope.IsRestricted(user))
             throw new InvalidOperationException("Choose a permitted work location by its name.");
         if (matches.Count > 1 || !RecruitmentPermissions.CanPublishJobs(user)) return (0, city);
@@ -207,6 +226,32 @@ WHERE ClientId=@ClientId AND IsActive=FALSE AND (UPPER(TRIM(Name))=UPPER(@City) 
         if (inactive) return (0, city);
         var id = await organization.SaveWorkLocationAsync(new() { ClientId = role.ClientId, Name = city, City = Fit(city, 100) }, user.Id);
         return (id, city);
+    }
+
+    // The branch ID scopes access. A city in a brief is public posting text,
+    // not a request to display that branch's internal name.
+    private static string CityLabel(WorkLocation row) => string.IsNullOrWhiteSpace(row.State)
+        ? row.City.Trim() : $"{row.City.Trim()}, {row.State.Trim()}";
+
+    internal static string PostingLabel(WorkLocation row, string input)
+    {
+        if (string.IsNullOrWhiteSpace(row.City) || row.Name.Trim().Equals(input, StringComparison.OrdinalIgnoreCase))
+            return row.Name;
+        var label = CityLabel(row);
+        if (row.City.Trim().Equals(input, StringComparison.OrdinalIgnoreCase) || label.Equals(input, StringComparison.OrdinalIgnoreCase))
+            return label.Length <= 160 ? label : row.City.Trim();
+        return row.Name;
+    }
+
+    internal static List<WorkLocation> MatchingLocations(List<WorkLocation> allowed, string city)
+    {
+        bool Matches(string value) => string.Equals(value.Trim(), city, StringComparison.OrdinalIgnoreCase);
+        var exact = allowed.Where(row => Matches(row.Name)).ToList();
+        if (exact.Count != 0) return exact;
+        var named = allowed.Where(row => row.Name.Contains(',') && Matches(row.Name.Split(',')[0])
+            && (string.IsNullOrWhiteSpace(row.City) || Matches(row.City))).ToList();
+        if (named.Count != 0) return named;
+        return allowed.Where(row => Matches(row.City) || Matches(CityLabel(row))).ToList();
     }
 
     private static async Task<string[]> SuggestedSkillsAsync(MySqlConnection db, int clientId, string title, string description)
@@ -257,7 +302,8 @@ WHERE ClientId=@ClientId AND ((@WorkOrderId IS NULL AND WorkOrderNumber=@Number)
         var jd = new SaveRecruitmentJobDescriptionVersion
         {
             RequisitionId = request.Id, Title = request.PositionTitle, Summary = description,
-            Responsibilities = [new() { ResponsibilityText = description, DisplayOrder = 1 }],
+            Responsibilities = SavedDuties(request.SourceParsedJson, description)
+                .Select((text, i) => new RecruitmentJdResponsibility { ResponsibilityText = text, DisplayOrder = i + 1 }).ToList(),
             Skills = allSkills.DistinctBy(row => row.name, StringComparer.OrdinalIgnoreCase).Select((row, i) => new RecruitmentJdSkillRequirement
             { SkillName = row.name, IsRequired = row.required, DisplayOrder = i + 1 }).ToList(),
             Qualifications = CleanList(request.Qualification.Split('\n')).Select(name => new RecruitmentJdQualificationRequirement { QualificationName = name, IsMandatory = true }).ToList(),
@@ -306,6 +352,8 @@ WHERE ClientId=@ClientId AND ((@WorkOrderId IS NULL AND WorkOrderNumber=@Number)
         if (Clean(request.Location).EnumerateRunes().Count() > 160) throw new InvalidOperationException("The work city must be 160 characters or fewer.");
         if (WordCount(request.Description) < 30) throw new InvalidOperationException("Write at least 30 words about the job.");
         if (Clean(request.Description).Length > 8000) throw new InvalidOperationException("About the job must be 8,000 characters or fewer.");
+        if (request.Responsibilities is { Count: > 40 } || CleanList(request.Responsibilities).Sum(s => s.Length) > 8000)
+            throw new InvalidOperationException("Use up to 40 responsibilities and 8,000 characters in total.");
         if (CleanList(request.Skills).Concat(CleanList(request.PreferredSkills)).Any(name => name.EnumerateRunes().Count() > 180))
             throw new InvalidOperationException("Every skill name must be 180 characters or fewer.");
         if (request.Openings is < 1 or > 999) throw new InvalidOperationException("Enter 1 to 999 openings.");

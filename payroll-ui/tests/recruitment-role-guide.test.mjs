@@ -1,10 +1,17 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import {
-  annualBudget, indiaToday, missingRoleSteps, publicationReady, replacementFields, roleDescriptionFromSource, roleSeedValues, suggestedFields, suggestedThresholds,
+  annualBudget, indiaToday, missingRoleSteps, publicationReady, replacementFields, roleDescriptionFromSource, roleSeedValues, suggestedDuties, suggestedFields, suggestedThresholds,
 } from '../src/components/recruitment-q/roleGuide.ts'
 
 const managers = [{ value: 12 }]
+test('ATS edits preserve the generated responsibilities but a different JD cannot reuse them', () => {
+  const source = { title: 'Accounts Assistant', description: 'Post invoices. Reconcile bank statements.', responsibilities: ['Post invoices', 'Reconcile bank statements'] }
+  assert.deepEqual(suggestedDuties(source, { ...source, skills: 'Tally' }), source.responsibilities)
+  assert.deepEqual(suggestedDuties(source, { ...source, description: 'Replacement summary' }), [])
+  assert.deepEqual(suggestedDuties(source, { ...source, title: 'Engineer' }), [])
+  assert.deepEqual(annualBudget('4-6 LPA'), { salaryMin: 400000, salaryMax: 600000 })
+})
 test('ATS instructions keep the other cutoff and reject invalid ranges', () => {
   assert.deepEqual(suggestedThresholds({ passScore: 77 }, [30, 60]), [30, 77])
   assert.deepEqual(suggestedThresholds({ rejectScore: 0 }, [30, 60]), [0, 60])

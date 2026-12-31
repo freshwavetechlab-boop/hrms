@@ -16,6 +16,7 @@ public sealed class CompactHiringTests
     private const string Full = "Test QA Analyst in QA, Noida, 1 opening. Test web forms, document defects and verify fixes. Use regression checks and track issues." + Office;
     private const string Criteria = "For this role shortlist at 78%, reject at 32%, require SQL and prefer Excel.";
     private const string Flag = "FrevoPilot:CompactHiringClients:51";
+    private const string Finance = "Hire 1 Test Accounts Assistant in Jaipur for the Finance team. 2–4 years, ₹4–6 LPA. They will post invoices, reconcile bank statements and prepare monthly balance reports.";
     private static readonly AuthUser Actor = new() { Id = 18, ClientId = 51, IsActive = true, Permissions = ["recruitment.rfr.create"] };
 
     private sealed class Pilot
@@ -122,6 +123,90 @@ public sealed class CompactHiringTests
         Assert.Equal(payload.skills, (string[])fields["skills"]);
         Assert.Equal(payload.preferredSkills, (string[])fields["preferredSkills"]);
         Assert.Equal(4, fields.Count);
+    }
+
+    [Fact]
+    public async Task FinanceRoleKeepsMonthlyDutiesSeparateFromAnnualPayAndSurvivesDraftReadback()
+    {
+        foreach (var brief in new[] { Finance, Finance.Replace("₹4–6 LPA", "INR 400000 to 600000 per year"),
+            "Test Accounts Assistant, Finance department, Jaipur. 1 opening, 2–4 years, INR 400000 to 600000 per year. Post invoices, reconcile bank statements and prepare monthly balance reports." })
+        {
+            var pilot = new Pilot();
+            var fields = await pilot.Suggest(new(brief), new { goal = "accurate financial records" });
+            Assert.Equal(1, pilot.Calls);
+            Assert.Contains("field: goal", pilot.Instruction);
+            Assert.Equal("Test Accounts Assistant", fields["title"]);
+            Assert.Equal("Finance", fields["department"]);
+            Assert.Equal("Jaipur", fields["location"]);
+            Assert.Equal(1m, fields["openings"]);
+            Assert.Equal(brief.Contains("LPA") ? "4-6 LPA" : "400000-600000", fields["salaryBudget"]);
+            var about = Assert.IsType<string>(fields["description"]);
+            Assert.True(about.Split(' ').Length >= 30);
+            Assert.Contains("accurate financial records", about);
+            Assert.Contains("monthly balance reports", about);
+            string[] duties = ["Post invoices", "Reconcile bank statements", "Prepare monthly balance reports"];
+            Assert.Equal(duties, Assert.IsType<string[]>(fields["responsibilities"]));
+            var meta = RecruitmentQuickRepository.RoleMetadata(new() { Description = about, Responsibilities = [..duties], RejectScore = 30, PassScore = 75 }, ["Tally"], ["Excel"]);
+            Assert.Equal(duties, RecruitmentQuickRepository.SavedDuties(meta, about));
+            var ats = JsonSerializer.Deserialize<JsonElement>(meta).GetProperty("quickRecruitment");
+            Assert.Equal(75, ats.GetProperty("passScore").GetInt32());
+            Assert.Equal(30, ats.GetProperty("rejectScore").GetInt32());
+            Assert.Equal("Excel", ats.GetProperty("preferredSkills")[0].GetString());
+        }
+        await Assert.ThrowsAsync<InvalidOperationException>(() => new Pilot().Suggest(new(Finance), new { goal = "software reliability" }));
+    }
+
+    [Fact]
+    public async Task BothBuiltInGuideExamplesAskTheModelForOnlyTheMissingText()
+    {
+        const string shortExample = "Hire 2 QA engineers in Noida for the Engineering team. 3–5 years, SQL and API testing, ₹8–12 LPA.";
+        const string longExample = "Hire 2 QA Engineers for the Engineering team in Noida. 3–5 years of experience in SQL and API testing. Budget ₹8–12 LPA. They will test releases, investigate defects and automate regression tests.";
+        foreach (var text in new[] { shortExample, longExample })
+        {
+            var pilot = new Pilot();
+            var r = await pilot.Suggest(new(text), text == shortExample
+                ? new { action = "Use SQL to identify data errors while testing API responses" }
+                : new { goal = "fewer production defects" });
+            Assert.Contains(text == shortExample ? "field: action" : "field: goal", pilot.Instruction);
+            Assert.Equal("8-12 LPA", r["salaryBudget"]);
+            Assert.Equal(new[] { "SQL", "API testing" }, r["skills"]);
+            Assert.Equal(2m, r["openings"]);
+            Assert.Equal("Engineering", r["department"]);
+            Assert.True(((string)r["description"]).Split(' ').Length >= 30);
+            Assert.Equal(1, pilot.Calls);
+        }
+    }
+
+    [Fact]
+    public async Task AboutIsComposedEvenWhenTheRecruiterGaveNoResponsibilities()
+    {
+        var pilot = new Pilot();
+        var r = await pilot.Suggest(new("Hire 1 Accounts Assistant in Jaipur for the Finance team. 2–4 years, ₹4–6 LPA."),
+            new { action = "Review invoices, verify payments and maintain accurate financial records for the team" });
+        Assert.Contains("field: action", pilot.Instruction);
+        Assert.Contains("review invoices", (string)r["description"]);
+        Assert.True(((string)r["description"]).Split(' ').Length >= 30);
+        Assert.Equal(3, ((string[])r["responsibilities"]).Length);
+        var concise = await pilot.Suggest(new("Hire 1 Accounts Assistant in Jaipur for the Finance team. 2–4 years, ₹4–6 LPA."),
+            new { action = "Process daily financial transactions and reconcile accounts." });
+        Assert.Equal(new[] { "Process daily financial transactions", "Reconcile accounts" }, (string[])concise["responsibilities"]);
+        Assert.True(((string)concise["description"]).Split(' ').Length >= 30);
+        var finance = await pilot.Suggest(new(Finance), new { goal = "accurate monthly balance reports" });
+        var about = (string)finance["description"];
+        Assert.Contains("prepare accurate monthly balance reports", about);
+        Assert.Equal(about.IndexOf("monthly balance", StringComparison.Ordinal), about.LastIndexOf("monthly balance", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task DoesNotRepeatVerifiedCheckoutFormsAsItsOwnGoal()
+    {
+        var pilot = new Pilot();
+        var fields = await pilot.Suggest(new(Qa.Replace("Analyst", "Engineer").Replace("web forms", "checkout forms")), new { goal = "verified checkout forms" });
+        var about = Assert.IsType<string>(fields["description"]);
+        Assert.True(about.Split(' ').Length >= 30);
+        Assert.Contains("test checkout forms", about);
+        Assert.DoesNotContain("verified checkout forms", about);
+        Assert.Equal(new[] { "Test checkout forms", "Document defects", "Verify fixes" }, (string[])fields["responsibilities"]);
     }
 
     [Fact]

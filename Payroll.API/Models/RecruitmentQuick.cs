@@ -6,6 +6,7 @@ public sealed class SaveRecruitmentQuickRole
     public Guid RequestKey { get; set; }
     public string Title { get; set; } = "";
     public string Description { get; set; } = "";
+    public List<string> Responsibilities { get; set; } = [];
     public string Department { get; set; } = "";
     public string Location { get; set; } = "";
     public int? WorkLocationId { get; set; }

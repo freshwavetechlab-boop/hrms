@@ -55,6 +55,12 @@ public sealed class QuickRoleGuideTests
     [InlineData("₹5.5 to ₹7 lakh", "500000", "5.5-7 LPA")]
     [InlineData("3-5 years, 2 openings, ATS 70", "3-5 LPA", null)]
     [InlineData("INR 35000 monthly", "35000", null)]
+    [InlineData("Monthly salary: INR 35000", "", null)]
+    [InlineData("monthly pay of ₹45000", "", null)]
+    [InlineData("Budget 55000/month", "", null)]
+    [InlineData("₹4–6 LPA. Prepare monthly statements", "", "4-6 LPA")]
+    [InlineData("Submit monthly reports. INR 400000 to 600000 per year", "", "400000-600000")]
+    [InlineData("मासिक वेतन ₹38000", "", null)]
     [InlineData("₹9–6 LPA", "", null)]
     [InlineData("₹5–7 LPA or ₹8–9 LPA", "", null)]
     [InlineData("INR 4,80,000 per year", "4,80,000", "4,80,000")]
@@ -63,6 +69,32 @@ public sealed class QuickRoleGuideTests
         var payload = JsonSerializer.SerializeToElement(new { salaryBudget = suggestion });
         var fields = RecruitmentQuickRepository.ReadRoleSuggestion(payload, brief);
         Assert.Equal(expected, fields.GetValueOrDefault("salaryBudget"));
+    }
+
+    [Fact]
+    public void CityIsNotReplacedByAnInternalOfficeName()
+    {
+        var branch = new WorkLocation { Id = 10, Name = "test 2", City = "Jaipur", State = "Rajasthan" };
+        var matching = RecruitmentQuickRepository.MatchingLocations([branch], "JAIPUR");
+        Assert.Same(branch, Assert.Single(matching));
+        Assert.Equal("Jaipur, Rajasthan", RecruitmentQuickRepository.PostingLabel(branch, "JAIPUR"));
+        Assert.Equal("test 2", RecruitmentQuickRepository.PostingLabel(branch, "TEST 2"));
+        var named = new WorkLocation { Id = 11, Name = "Jaipur, Rajasthan", City = "Jaipur" };
+        Assert.Same(named, Assert.Single(RecruitmentQuickRepository.MatchingLocations([branch, named], "Jaipur")));
+        Assert.Empty(RecruitmentQuickRepository.MatchingLocations([branch], "Jaipur East"));
+    }
+
+    [Fact]
+    public void NonCompactResponsesAlsoFillAboutAndPreserveIndependentActionLines()
+    {
+        var fields = RecruitmentQuickRepository.ReadRoleSuggestion(JsonSerializer.SerializeToElement(new {
+            title = "Operations Analyst", department = "Operations", location = "Pune",
+            responsibilities = new[] { "Review invoices and receipts", "Prepare monthly reports", "Document discrepancies" }
+        }), "Operations Analyst, Pune, 3 years");
+        Assert.True(((string)fields["description"]).Split(' ').Length >= 30);
+        Assert.Equal(new[] { "Review invoices and receipts", "Prepare monthly reports", "Document discrepancies" }, (string[])fields["responsibilities"]);
+        Assert.Contains("Report errors", (string)RecruitmentQuickRepository.ReadRoleSuggestion(
+            JsonSerializer.SerializeToElement(new { title = "Analyst", aboutTheJob = "Report errors." }), "Analyst")["description"]);
     }
 
     [Fact]

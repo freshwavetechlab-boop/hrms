@@ -43,7 +43,13 @@ export function annualBudget(input: string) {
 export type RolePublication = { mode: 'draft' | 'now' | 'schedule'; from?: string; until?: string }
 export type RoleSeed = { title: string; department?: string; location?: string; description?: string; experience?: string; skills?: string; qualification?: string }
 export type RoleSuggestion = Partial<Omit<RoleFields, 'skills' | 'preferredSkills' | 'requesterUserId' | 'workOrderId'>> & {
-  skills?: string[]; preferredSkills?: string[]; passScore?: number; rejectScore?: number
+  skills?: string[]; preferredSkills?: string[]; responsibilities?: string[]; passScore?: number; rejectScore?: number
+}
+
+export function suggestedDuties(source: RoleSuggestion | undefined, values: Partial<RoleFields>) {
+  // A user can overwrite a generated role, reuse a seed or attach a different JD.
+  if (!source?.description || source.description !== values.description || source.title !== values.title) return []
+  return source.responsibilities?.filter(line => line.trim()) ?? []
 }
 
 export function suggestedThresholds(input: RoleSuggestion, previous: [number, number]): [number, number] | null {

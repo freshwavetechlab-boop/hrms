@@ -1551,7 +1551,9 @@ export default function RecruitmentRequisitionManager({ initialClientId = 0, cli
             <RecruitmentQEditField label="Requested by" value={activeRequest?.requestedByName || focusedRequest?.requestedByName} disabled>{null}</RecruitmentQEditField>
           </div>
           <nav className="recruitment-q-hiring-panes" aria-label="Hiring need details">
-            {focusedPanelButton('role', 'Job description', <FileTextOutlined />, activeRequest?.jobDescriptionStatus)}
+            {focusedPanelButton('role', 'Job description', <FileTextOutlined />,
+              activeRequest?.sourceType === 'Quick Recruitment' && activeRequest.businessJustification?.trim() && activeRequest.jobDescriptionStatus === 'Not Started'
+                ? 'Draft ready to review' : activeRequest?.jobDescriptionStatus)}
             {focusedPanelButton('screening', 'Screening', <SlidersOutlined />, atsSkillWeight > 0 ? Math.round(atsSkillWeight) + '% skill weight' : undefined)}
             {focusedPanelButton('settings', 'Request options', <SettingOutlined />, budgetAvailable ? 'Budget approval' : replacementHiring ? 'Replacement' : undefined)}
             {focusedPanelButton('source', 'Source files', <FilePdfOutlined />, sourceFile?.name || sourceDocumentName)}

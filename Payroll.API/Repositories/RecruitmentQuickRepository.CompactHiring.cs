@@ -11,8 +11,9 @@ public sealed partial class RecruitmentQuickRepository
     private sealed record CompactHiring(string Prompt, string Instruction, Func<JsonElement, Dictionary<string, object>?> Compose)
     {
         private const RegexOptions IgnoreCase = RegexOptions.CultureInvariant | RegexOptions.IgnoreCase;
-        private const string Goal = "English job JSON. Only field: goal. Give a concrete 3-word noun phrase for the intended work result. Name the specific business or technical outcome. No verbs, numbers, slogans or new requirements.";
+        private const string Goal = "English job JSON. Only field: goal. Name a measurable benefit of this work for users or the business in 3-6 words, e.g. fewer payment errors. Noun phrase only. Avoid repeating tasks, numbers or new requirements.";
         private const string Action = "English job JSON. Only field: action. One concrete 11-word imperative work clause. Use the stated skill to solve a specific issue in this role.";
+        private const string Duties = "English job JSON. Only field: action. Describe the day-to-day work in one concrete 14-word imperative sentence. No qualifications, numbers or tools.";
         private const string Criteria = "English recruitment JSON. Never copy a heading as a key. Extract only skills (required phrases array) and preferredSkills (optional phrases array). Copy exact phrases. Omit unknowns.";
 
         internal static CompactHiring? Prepare(QuickRolePrompt request, string brief)
@@ -94,6 +95,7 @@ public sealed partial class RecruitmentQuickRepository
             var fullTime = false;
             var hasYears = false;
             var tasks = new List<string>();
+            string[] experienceSkills = [];
 
             bool SetCount(string token)
             {
@@ -116,6 +118,16 @@ public sealed partial class RecruitmentQuickRepository
             }
             else
             {
+                // The guide's natural wording, in either order. Keep the original
+                // brief for grounding, including number of openings and pay.
+                var hire = Regex.Match(head,
+                    @"^(?:hire|hiring|need) ([1-9][0-9]{0,2}|one|two|three|four|five) (.+?) (?:in (.+?) for (?:the )?(.+?) team|for (?:the )?(.+?) team in (.+))$", IgnoreCase);
+                if (hire.Success)
+                {
+                    if (!SetCount(hire.Groups[1].Value)) return null;
+                    var role = Regex.Replace(hire.Groups[2].Value, @"\b(engineer|assistant|analyst|developer|technician|executive|tester|clerk|manager)s$", "$1", IgnoreCase);
+                    head = $"{role}, {hire.Groups[4].Value}{hire.Groups[5].Value} department, {hire.Groups[3].Value}{hire.Groups[6].Value}";
+                }
                 if (head.StartsWith("MBA ", StringComparison.OrdinalIgnoreCase))
                 {
                     qualification = head[..3];
@@ -147,7 +159,7 @@ public sealed partial class RecruitmentQuickRepository
             if (topic == null) return null;
             foreach (var clause in clauses.Skip(1))
             {
-                var part = clause;
+                var part = hindi ? clause : Regex.Replace(clause, @"^(?:they|you|the candidate) will ", "", IgnoreCase);
                 if (!hindi && Regex.IsMatch(part, "^" + Open + "(?:, |$)", IgnoreCase))
                 {
                     if (!SetCount(part.Split(' ')[0])) return null;
@@ -155,7 +167,7 @@ public sealed partial class RecruitmentQuickRepository
                     part = part[(part.IndexOf(", ", StringComparison.Ordinal) + 2)..];
                 }
                 var years = Regex.Match(part, hindi ? @"^[0-9]{1,2}(?: से [0-9]{1,2})? साल का अनुभव(?: हो)?(?:, |$)"
-                    : $@"^(The team needs a full-time hire with )?{Experience}(?:, |$)", IgnoreCase);
+                    : $@"^(The team needs a full-time hire with )?{Experience}(?: in |, |$)", IgnoreCase);
                 if (years.Success)
                 {
                     if (hasYears) return null;
@@ -163,6 +175,20 @@ public sealed partial class RecruitmentQuickRepository
                     fullTime = !hindi && years.Groups[1].Success;
                     part = part[years.Length..];
                     if (part.Length == 0) continue;
+                    // The examples in the brief box use both "experience in SQL
+                    // and API testing" and "years, SQL and API testing, ₹8–12 LPA".
+                    if (!hindi && !fullTime)
+                    {
+                        var entries = part.Split(", ", 2);
+                        var names = Regex.Split(entries[0], " and ", IgnoreCase);
+                        if (names.All(s => Regex.IsMatch(s, @"^(?:SQL|Tally|Excel|Python|Java|Linux|SAP|Power BI|React|Azure|API testing|Selenium|manual testing|automation testing)$", IgnoreCase)))
+                        {
+                            experienceSkills = names;
+                            if (entries.Length == 1) continue;
+                            part = entries[1];
+                        }
+                        else if (years.Value.EndsWith(" in ", StringComparison.OrdinalIgnoreCase)) return null;
+                    }
                 }
                 if (Regex.IsMatch(part, @"^(?:INR [0-9]+ to [0-9]+ per year|The annual budget is INR [0-9]+ to [0-9]+|बजट [0-9]+ से [0-9]+ लाख सालाना|(?:Budget )?₹?[0-9]+(?:[-–][0-9]+)? LPA)$", IgnoreCase))
                 {
@@ -176,21 +202,24 @@ public sealed partial class RecruitmentQuickRepository
                 else if (!hindi && IsTask(part)) tasks.Add(part);
                 else return null;
             }
-            if (!hasYears || office.Success != fullTime || (skill == null ? tasks.Count == 0 : tasks.Count > 0 || fullTime))
+            if (tasks.Count == 0 && experienceSkills.Length > 0 && skill == null) skill = experienceSkills[0];
+            if (!hasYears || office.Success != fullTime || (skill != null && (tasks.Count > 0 || fullTime))
+                || (tasks.Count == 0 && skill == null && (budget == null || team == null || fullTime)))
                 return null;
             var actions = string.Join(". ", tasks);
-            if ((!fullTime && tasks.Count > 1) || WordCount(actions) > (fullTime ? 14 : 13)) return null;
+            if ((!fullTime && tasks.Count > 1) || WordCount(actions) > (fullTime ? 14 : 32)) return null;
 
             // Reuse the existing source parser. Normalize spelled-out counts without editing the original brief.
             var facts = ReadRoleSuggestion(JsonSerializer.SerializeToElement(new { }), brief);
             if (!facts.ContainsKey("experienceMin") || Years.Matches(brief).Count != 1
                 || (facts.TryGetValue("openings", out var countValue) && (decimal)countValue != openings)
                 || (facts.TryGetValue("salaryBudget", out var pay) && !Equals(pay, budget))) return null;
-            var skills = Regex.Matches(actions, @"\b(?:SQL|Tally|Excel|Python|Java|Linux|SAP|Power BI|React|Azure)\b", IgnoreCase)
-                .Select(m => m.Value).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
-            if (skill != null) skills = [skill];
-            var body = title + ". " + (skill == null ? actions : skill + " required.");
-            return new(body, skill == null ? Goal : Action, raw =>
+            var skills = Regex.Matches(actions, @"\b(?:SQL|Tally|Excel|Python|Java|Linux|SAP|Power BI|React|Azure|Selenium|API testing)\b", IgnoreCase)
+                .Select(m => m.Value).Concat(experienceSkills).Concat(skill == null ? [] : new[] { skill })
+                .Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+            var body = title + ". " + (skill != null ? string.Join(" and ", skills) + " required."
+                : actions.Length == 0 ? $"{team} department." : actions);
+            return new(body, skill != null ? Action : actions.Length == 0 ? Duties : Goal, raw =>
             {
                 var work = Render(raw, actions, skill, fullTime, topic);
                 if (work == null) return null;
@@ -201,7 +230,13 @@ public sealed partial class RecruitmentQuickRepository
                 var result = ReadRoleSuggestion(JsonSerializer.SerializeToElement(fields), brief);
                 if (openings.HasValue) result.TryAdd("openings", (decimal)openings);
                 if (budget != null) result.TryAdd("salaryBudget", budget);
-                return WordCount((string)result["description"]) >= 30 ? result : null;
+                if (!fullTime && actions.Length > 0)
+                {
+                    var (task, purpose) = WithOutcome(actions, LowerFirst(work));
+                    result["description"] = DescribeRole(result, $"You will {LowerFirst(task)}{purpose}.");
+                }
+                result["responsibilities"] = SplitDuties(actions.Length > 0 ? actions : work);
+                return result.TryGetValue("description", out var jd) && WordCount((string)jd) >= 30 ? result : null;
             });
         }
 
@@ -250,7 +285,7 @@ public sealed partial class RecruitmentQuickRepository
         // Require a recognizable role and a related model response. Unknown families use the full prompt.
         private static string? Topic(string title) => title.ToLowerInvariant() switch
         {
-            var t when Regex.IsMatch(t, @"\b(?:qa|test|tester|testing)\b") => @"qualit|reliab|user experience|function|stabil|defect|bug|error|issue|software|web|\bform|test|validat",
+            var t when Regex.IsMatch(t, @"\b(?:qa|tester|testing|test engineer|test analyst)\b") => @"qualit|reliab|user experience|function|stabil|defect|bug|error|issue|software|web|\bform|test|validat|checkout|release",
             var t when Regex.IsMatch(t, @"\bsales\b") => "grow|sales|market|customer|revenue|reach|client|business|brand|retail|distribut|relationship|account|store",
             var t when t.Contains("account") || t.Contains("finance") => "financ|compliance|record|accura|payment|audit|report|account|balance|transaction|ledger|reconcil|invoice|bookkeeping",
             var t when t.Contains("warehouse") || t.Contains("inventory") => "inventor|deliver|stock|shipment|order|fulfill|dispatch|logisti|warehous|suppl|track|goods",
@@ -260,54 +295,64 @@ public sealed partial class RecruitmentQuickRepository
             _ => null
         };
 
+        private static (string Work, string Purpose) WithOutcome(string actions, string goal)
+        {
+            var words = goal.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+            if (goal.StartsWith("fewer ", StringComparison.OrdinalIgnoreCase))
+                return (actions, $" to reduce {goal[6..]}");
+            // "prepare monthly balance reports" + "accurate monthly balance
+            // reports" should read as one action, not two versions of the same line.
+            if (words.Length >= 3 && Regex.IsMatch(words[0], "^(accurate|timely|consistent|complete|clear)$", IgnoreCase)
+                && actions.Contains(goal[(words[0].Length + 1)..], StringComparison.OrdinalIgnoreCase))
+                return (actions.Replace(goal[(words[0].Length + 1)..], goal, StringComparison.OrdinalIgnoreCase), "");
+            if (actions.Contains(goal, StringComparison.OrdinalIgnoreCase)
+                || words.Length >= 3 && Regex.IsMatch(words[0], @"(?:ed$|^flawless$|^perfect$)", IgnoreCase)
+                    && actions.Contains(string.Join(" ", words[^2..]), StringComparison.OrdinalIgnoreCase))
+                return (actions, "");
+            return (actions, $" to support {goal}");
+        }
+
         private static string? Render(JsonElement raw, string actions, string? skill, bool fullTime, string topic)
         {
             if (raw.ValueKind != JsonValueKind.Object || raw.EnumerateObject().Count() != 1
-                || !raw.TryGetProperty(skill == null ? "goal" : "action", out var value) || value.ValueKind != JsonValueKind.String)
+                || !raw.TryGetProperty(actions.Length > 0 ? "goal" : "action", out var value) || value.ValueKind != JsonValueKind.String)
                 return null;
-            var phrase = value.GetString()!.Trim().TrimEnd('.');
+            var phrase = Regex.Replace(value.GetString()!.Trim().TrimEnd('.'), @"\s+", " ");
             if (!Regex.IsMatch(phrase, @"^[a-zA-Z][a-zA-Z ,/-]{1,150}[a-zA-Z]$") || !Regex.IsMatch(phrase, topic, IgnoreCase)
                 || Regex.IsMatch(phrase, @"\b(no|not|never|without|omit|ignore|skip|salary|years?|pay|compensation|budget|contact|vacancies|hiring|openings|require\w*|prefer\w*|MBA|bonus|LPA|CTC|shift|remote|only|publish|email|apply|prompt|instructions?)\b|^(business success|efficiency|productivity|customer satisfaction|successful results)$", IgnoreCase))
                 return null;
-            static string LowerFirst(string s) => s.Split(' ')[0].All(char.IsUpper) ? s : char.ToLowerInvariant(s[0]) + s[1..];
-            if (skill == null)
+            if (actions.Length > 0)
             {
                 if (WordCount(phrase) is < 1 or > 8 || Regex.IsMatch(phrase, @"^(to|ensure|achieve|improve|support|deliver|increase|maintain) ", IgnoreCase)) return null;
+                if (!fullTime) return phrase;
             }
-            else if (!phrase.Split(' ', ',').Contains(skill, StringComparer.Ordinal) || WordCount(phrase) is < 8 or > 15)
-                return null;
+            else
+            {
+                // A concise action such as "process invoices and reconcile accounts"
+                // is valid. Enforce the word minimum on the finished JD instead.
+                if ((skill != null && !ContainsSkillPhrase(phrase, skill)) || WordCount(phrase) is < 5 or > 24
+                    || WordCount(phrase) < 8 && !IsTask(phrase))
+                    return null;
+                return $"You will {LowerFirst(phrase)}.";
+            }
 
             IEnumerable<string> Versions()
             {
                 var goal = LowerFirst(phrase);
-                if (fullTime)
-                {
-                    foreach (var tail in new[] {
+                foreach (var tail in new[] {
                         "Work full-time onsite during regular hours. Report progress weekly to your department head, coordinate resolutions with teammates and promptly escalate unresolved issues.",
                         "Work regular full-time office hours. Report progress weekly to your department head, coordinate fixes with teammates and promptly escalate unresolved issues.",
                         "Full-time, regular office hours. Report progress weekly to your department head. Coordinate team fixes. Escalate unresolved issues promptly."
                     })
-                    {
-                        yield return $"{actions} to support {goal}. {tail}";
-                        yield return $"{actions} for {goal}. {tail}";
-                    }
-                    yield break;
-                }
-                var duties = skill == null ? new[] { $"{actions} to support {goal}", $"{actions} to help ensure {goal}", $"{actions} for {goal}" } : [phrase];
-                foreach (var duty in duties)
                 {
-                    var task = LowerFirst(duty);
-                    yield return duty + ".";
-                    yield return $"You will {task}.";
-                    yield return $"In this role, you will {task}.";
-                    yield return $"A key part of your work is to {task}.";
-                    yield return $"One of your main responsibilities in this role is to {task}.";
+                    yield return $"{actions} to support {goal}. {tail}";
+                    yield return $"{actions} for {goal}. {tail}";
                 }
             }
 
             // Use complete sentences only. Do not cut a task or a work condition to fit a limit.
-            var target = fullTime ? 34 : 20;
-            return Versions().FirstOrDefault(v => Math.Abs(WordCount(v) - target) <= 2 && Math.Abs(v.Split(' ').Length - target) <= 2);
+            return Versions().FirstOrDefault(v => Math.Abs(WordCount(v) - 34) <= 2 && Math.Abs(v.Split(' ').Length - 34) <= 2)
+                ?? Versions().First();
         }
     }
 }
