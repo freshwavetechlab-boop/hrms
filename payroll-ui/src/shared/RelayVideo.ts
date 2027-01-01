@@ -3,7 +3,13 @@ export type VideoSource = 'camera' | 'screen'
 export type CaptureState = 'off' | 'starting' | 'active'
 
 export class EntireScreenRequired extends Error {
-  constructor() { super('Choose Entire Screen in desktop Chrome or Edge. A tab, window or unverified share cannot be used for this interview.') }
+  readonly selection: 'tab' | 'window' | 'unverified'
+  constructor(surface?: string) {
+    const selection = surface === 'browser' ? 'tab' : surface === 'window' ? 'window' : 'unverified'
+    const reason = selection === 'unverified' ? 'We couldn’t verify the entire screen.' : `You selected a ${selection}.`
+    super(reason + ' Choose Entire Screen, click the screen preview, then click Share.')
+    this.selection = selection
+  }
 }
 
 const headerBytes = 8
@@ -26,6 +32,7 @@ type RelayVideoOptions = {
   onRemote: (source: VideoSource, active: boolean) => void
   draw: (source: VideoSource, frame: VideoFrame) => void
   onFailure: (source: VideoSource) => void
+  onScreenBlocked?: (error: EntireScreenRequired, wasSharing: boolean) => void
 }
 
 // play() can resolve with a 2x2 placeholder before the first real camera frame.
@@ -137,15 +144,21 @@ export class RelayVideo {
           width: { ideal: profile.width }, frameRate: { ideal: profile.fps },
           ...(cameraId ? { deviceId: { exact: cameraId } } : {}),
         } })
-        : await navigator.mediaDevices.getDisplayMedia({ audio: false, video: {
-          frameRate: { ideal: profile.fps }, ...(requireMonitor ? { displaySurface: 'monitor' } : {}),
-        } })
+        : await navigator.mediaDevices.getDisplayMedia({
+          audio: false,
+          video: { frameRate: { ideal: profile.fps }, ...(requireMonitor ? { displaySurface: 'monitor' } : {}) },
+          ...(requireMonitor ? { selfBrowserSurface: 'exclude', surfaceSwitching: 'exclude', monitorTypeSurfaces: 'include' } : {}),
+        })
       if (!stillWanted()) return
       const track = stream.getVideoTracks()[0]
       if (!track || track.readyState === 'ended') throw new Error('No live video track')
       // Picker hints alone do not restrict the source. Verify before publishing even one frame.
-      const allowed = () => source !== 'screen' || !requireMonitor || track.getSettings?.().displaySurface === 'monitor'
-      if (!allowed()) throw new EntireScreenRequired()
+      const verifySource = () => {
+        if (source !== 'screen' || !requireMonitor) return
+        const surface = track.getSettings?.().displaySurface
+        if (surface !== 'monitor') throw new EntireScreenRequired(surface)
+      }
+      verifySource()
       track.onended = () => {
         if (this.requests.get(source) === request || this.captures.get(source)?.stream === stream) this.stop(source)
       }
@@ -156,6 +169,7 @@ export class RelayVideo {
       player.srcObject = stream
       await waitForVideo(player, request.signal)
       if (!stillWanted()) return
+      verifySource()
 
       const scale = Math.min(1, profile.width / player.videoWidth, profile.height / player.videoHeight)
       let width = Math.floor(player.videoWidth * scale / 2) * 2
@@ -203,7 +217,12 @@ export class RelayVideo {
       if (!this.options.send(JSON.stringify({ type: 'video-state', source, active: true }))) return
       const timer = window.setInterval(() => {
         if (!this.options.canSend() || videoEncoder.state !== 'configured' || videoEncoder.encodeQueueSize > 1) return
-        if (!allowed()) { this.stop(source); return }
+        try { verifySource() } catch (error) {
+          this.stop(source)
+          if (error instanceof EntireScreenRequired) this.options.onScreenBlocked?.(error, true)
+          else this.options.onFailure(source)
+          return
+        }
         const now = performance.now()
         const keyFrame = now - lastKey >= 1000
         try {
@@ -222,7 +241,10 @@ export class RelayVideo {
       } })
       this.options.onLocal(source, 'active')
     } catch (error) {
-      if (!request.signal.aborted) throw error
+      if (!request.signal.aborted) {
+        if (error instanceof EntireScreenRequired) this.options.onScreenBlocked?.(error, false)
+        throw error
+      }
     } finally {
       if (this.requests.get(source) === request) {
         this.requests.delete(source)

@@ -2,10 +2,13 @@ import type { InternalInterviewEvent } from '../types/internalInterviews'
 
 export function guidedActivity(events: InternalInterviewEvent[]) {
   let warnings = 0, camera = '', screen = '', focus = '', lastChange = '', declined = false
-  let active = false, warningText = ''
+  let active = false, warningText = '', blockedShare = ''
   for (const event of events) {
     if (event.source === 'server' && event.kind === 'tab-warning') { warnings++; warningText = event.text || '' }
-    if (event.kind === 'questions-requested') declined = false
+    if (event.kind === 'questions-requested') {
+      declined = false
+      blockedShare = ''
+    }
     if (event.kind === 'session-ai') {
       active = true
       focus = lastChange = ''
@@ -13,6 +16,7 @@ export function guidedActivity(events: InternalInterviewEvent[]) {
     }
     if (event.kind === 'session-human') active = false
     if (event.actor !== 'candidate' || event.source !== 'candidate-reported') continue
+    if (event.kind.startsWith('screen-') || ['connection-lost', 'reconnected', 'media-connected'].includes(event.kind)) blockedShare = ''
     switch (event.kind) {
       case 'questions-declined': declined = true; break
       case 'camera-on': camera = 'Camera on'; break
@@ -20,6 +24,9 @@ export function guidedActivity(events: InternalInterviewEvent[]) {
       case 'screen-on': screen = 'Sharing'; break
       case 'screen-tab': screen = 'Tab only'; break
       case 'screen-window': screen = 'Window only'; break
+      case 'screen-blocked-tab': blockedShare = 'Tab blocked'; break
+      case 'screen-blocked-window': blockedShare = 'Window blocked'; break
+      case 'screen-blocked-unverified': blockedShare = 'Unverified share blocked'; break
       case 'screen-monitor': screen = 'Full screen'; break
       case 'screen-off': screen = 'Sharing stopped'; break
       case 'connection-lost': case 'reconnected': case 'media-connected': camera = screen = ''; break
@@ -30,7 +37,7 @@ export function guidedActivity(events: InternalInterviewEvent[]) {
       case 'window-resized': if (active) lastChange = event.createdAtUtc; break
     }
   }
-  return { warnings, warningText, camera, screen, focus, lastChange, declined }
+  return { warnings, warningText, camera, screen: blockedShare || screen, focus, lastChange, declined }
 }
 
 // Blur can precede visibilitychange on a single Alt+Tab. Give the browser time

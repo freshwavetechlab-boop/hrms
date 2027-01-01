@@ -62,6 +62,7 @@ export default function InterviewDevicePreflight({ preferences, onChange, name, 
       // A stopped or replaced preview must never enable an unseen device on admission.
       if (current.current[kind === 'camera' ? 'cameraEnabled' : 'microphoneEnabled'] !== !!stream) {
         current.current = { ...current.current, [kind + 'Enabled']: !!stream }
+        if (kind === 'microphone' && stream) current.current.microphoneMutedByUser = false
         onChange(current.current)
       }
     })
@@ -90,6 +91,10 @@ export default function InterviewDevicePreflight({ preferences, onChange, name, 
   }, [streams.microphone])
   const stop = (kind: InterviewInputKind) => {
     checker.current?.stop(kind)
+    if (kind === 'microphone') {
+      current.current = { ...current.current, microphoneEnabled: false, microphoneMutedByUser: true }
+      onChange(current.current)
+    }
     setPending(values => ({ ...values, [kind]: false }))
   }
   const start = async (kind: InterviewInputKind | 'both') => {

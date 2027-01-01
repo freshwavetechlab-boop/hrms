@@ -45,6 +45,7 @@ export default function FrevMeetRoom(props: Props) {
   const [pin, setPin] = useState('')
   const [pilotStage, setPilotStage] = useState<HTMLDivElement | null>(null)
   const [busy, setBusy] = useState(false)
+  const [joinWithMic, setJoinWithMic] = useState(!props.devices.microphoneMutedByUser)
   const [blocked, setBlocked] = useState(false)
   const [notice, setNotice] = useState('')
   const [issue, setIssue] = useState<MeetingAccessIssue>()
@@ -77,6 +78,7 @@ export default function FrevMeetRoom(props: Props) {
     const clockTimer = window.setInterval(() => setClock(new Date()), 10000)
     let socket: WebSocket | undefined
     let stopped = false, attempts = 0, joined = false
+    let restoreMic = false
     let timer = 0, watchdog = 0, stable = 0
     const update = (slot: number, patch: Partial<Peer>) =>
       setPeers(old => old.map(p => p.slot === slot ? { ...p, ...patch } : p))
@@ -100,6 +102,10 @@ export default function FrevMeetRoom(props: Props) {
     }
     const retry = () => {
       if (stopped) return
+      // Only resume an already live candidate mic on the same authenticated seat.
+      // Failed renewals without a media instance must not lose that choice.
+      if (media.current) restoreMic = !!latest.current.guide?.candidate &&
+        latest.current.guide.view.configuration.mode !== 'Human' && media.current.microphoneActive
       release()
       setAudioSession(undefined)
       setIssue(undefined)
@@ -160,7 +166,7 @@ export default function FrevMeetRoom(props: Props) {
           send.current = value => transmit(JSON.stringify(value))
           const devices = latest.current.devices
           const initial = !joined
-          if (joined) { latest.current.onEvent('reconnected'); setNotice('Reconnected. Turn your mic or camera back on when ready.') }
+          if (joined) { latest.current.onEvent('reconnected'); setNotice('Reconnected. Check your camera and screen sharing.') }
           joined = true
           const call = media.current = new FrevMeetMedia(own, {
             send: transmit, blocked: setBlocked, error: setNotice,
@@ -171,9 +177,13 @@ export default function FrevMeetRoom(props: Props) {
               return canvas
             },
             video: (slot, source, active) => setVisible(old => ({ ...old, [key(slot, source)]: active })),
+            screenBlocked: selection => latest.current.onEvent(`screen-blocked-${selection}`),
             capture: (source, state) => {
+              const previous = tracks.current[source]
               tracks.current = { ...tracks.current, [source]: state }
               setCapture(tracks.current)
+              // Cancelling a picker or rejecting a source did not interrupt a live share.
+              if (previous === 'starting' && state === 'off') return
               if (source === 'camera' && state !== 'starting') latest.current.onEvent(state === 'active' ? 'camera-on' : 'camera-off')
               if (source === 'screen' && state !== 'starting') {
                 const surface = media.current?.displaySurface
@@ -182,6 +192,7 @@ export default function FrevMeetRoom(props: Props) {
               }
             },
             mute: muted => {
+              setJoinWithMic(!muted)
               send.current({ type: 'mute', muted })
               update(own, { muted })
               latest.current.onEvent(muted ? 'microphone-off' : 'microphone-on')
@@ -193,11 +204,13 @@ export default function FrevMeetRoom(props: Props) {
           void call.init().then(async () => {
             if (media.current !== call) return
             setAudioSession(call)
-            if (!initial) return
-            if (devices.microphoneEnabled) await call.unmute().catch(error => {
-              if (media.current === call) setIssue({ kind: 'microphone', error })
+            if (initial ? devices.microphoneEnabled : restoreMic) await call.unmute().catch(error => {
+              if (media.current === call) {
+                setJoinWithMic(false)
+                setIssue({ kind: 'microphone', error })
+              }
             })
-            if (devices.cameraEnabled && media.current === call) await call.start('camera').catch(error => {
+            if (initial && devices.cameraEnabled && media.current === call) await call.start('camera').catch(error => {
               if (media.current === call) setIssue({ kind: 'camera', error })
             })
           }).finally(() => { if (media.current === call) setBusy(false) })
@@ -246,7 +259,9 @@ export default function FrevMeetRoom(props: Props) {
     try {
       if (me?.muted) await call.unmute()
       else call.mute()
-    } catch (error) { if (media.current === call) setIssue({ kind: 'microphone', error }) }
+    } catch (error) {
+      if (media.current === call) { setJoinWithMic(false); setIssue({ kind: 'microphone', error }) }
+    }
     finally { if (media.current === call) setBusy(false) }
   }
   const video = async (source: VideoSource) => {
@@ -265,6 +280,7 @@ export default function FrevMeetRoom(props: Props) {
     const active = () => call === media.current && latest.current.guide?.view.revision === revision
     const enabled = (source: VideoSource) => tracks.current[source] === 'active'
     const opened: VideoSource[] = []
+    let openedMic = false
     const enable = async (source: VideoSource) => {
       if (!active()) throw new Error('The interview changed. Check the request again.')
       if (enabled(source)) {
@@ -276,7 +292,7 @@ export default function FrevMeetRoom(props: Props) {
       try { await call.start(source, true) }
       catch (error) {
         if (error instanceof EntireScreenRequired) throw error
-        throw new Error(source === 'screen' ? 'Screen sharing did not start. Choose Entire Screen and select Share.'
+        throw new Error(source === 'screen' ? 'Choose Entire Screen, click the screen preview, then click Share.'
           : 'Camera could not start. Check site permissions and close other apps using your camera.', { cause: error })
       }
       if (!enabled(source)) throw new Error('Keep the camera and screen on, then try again.')
@@ -289,10 +305,24 @@ export default function FrevMeetRoom(props: Props) {
       if (!active() || !enabled('camera') || !enabled('screen'))
         throw new Error('Check camera and screen sharing and try again.')
       const surface = call.displaySurface
-      if (surface !== 'monitor') throw new EntireScreenRequired()
+      if (surface !== 'monitor') throw new EntireScreenRequired(surface)
+      if (joinWithMic && !call.microphoneActive && props.guide?.candidate) {
+        try {
+          await call.unmute()
+          openedMic = call.microphoneActive
+        } catch {
+          if (active()) {
+            setJoinWithMic(false)
+            setNotice('Microphone unavailable. Turn it on from the toolbar or type your answers.')
+          }
+        }
+        if (!active() || !enabled('camera') || !enabled('screen') || call.displaySurface !== 'monitor')
+          throw new Error('Check camera and screen sharing and try again.')
+      }
       return surface
     } catch (error) {
       // A cancelled prompt must not leave a newly shared desktop visible to the room.
+      if (openedMic) call.mute()
       for (const source of opened) call.stop(source)
       throw error
     }
@@ -311,6 +341,7 @@ export default function FrevMeetRoom(props: Props) {
       </b>}
       {capture.screen === 'active' && <button className="fm-presenting" onClick={() => void video('screen')}>Sharing · Stop</button>}
       {props.guide && <FrevMeetGuide key={props.guide.view.interviewId} {...props.guide} connected={connected}
+        microphoneOn={me?.muted === false} joinWithMic={joinWithMic} setJoinWithMic={setJoinWithMic}
         ownCamera={ownCamera} capture={capture} prepare={prepareQuestions}
         blocked={busy || !!issue} onEvent={props.onEvent}/>}
       <small role="status">{status}</small><time>{time}</time>

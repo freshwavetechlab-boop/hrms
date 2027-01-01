@@ -9,6 +9,7 @@ public static class InternalInterviewPolicy
     public static bool UsesFrevoVideo(InternalInterviewContext context) => context.Mode == "Virtual" && context.LocationOrLink == InternalDestination;
     public static readonly string[] BrowserEvents = ["focus", "blur", "visibility-hidden", "visibility-visible", "fullscreen-exit", "camera-off", "camera-on", "microphone-off", "microphone-on", "device-disconnected", "connection-lost", "reconnected", "copy", "paste", "page-exit", "page-reload",
         "question-hidden", "question-window", "screen-on", "screen-off", "screen-window", "screen-tab", "screen-monitor", "window-resized",
+        "screen-blocked-tab", "screen-blocked-window", "screen-blocked-unverified",
         "frame-empty", "frame-multiple", "frame-single", "frame-offset", "frame-centered",
         "frame-check-on", "frame-check-off", "frame-unavailable"];
     public static bool Has(AuthUser user, params string[] permissions) => user.IsActive && permissions.Any(p => user.Permissions.Contains(p, StringComparer.OrdinalIgnoreCase));

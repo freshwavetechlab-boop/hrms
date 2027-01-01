@@ -15,15 +15,39 @@ export function frameReading(width: number, height: number, detections: {
   return Math.abs(x - 0.5) > 0.25 || Math.abs(y - 0.5) > 0.25 ? 'offset' : 1
 }
 
-// Two seconds per sample. Ignore brief changes and restart the streak after
-// a gap. A single face is only reported to close a prior framing episode.
+// Overlapping square views can find a smaller face beside the main subject.
+// Match the same face across crops in full-frame coordinates before counting.
+export type FaceBox = { originX: number; originY: number; width: number; height: number }
+export function mergeFrameFaces(faces: FaceBox[], detections: { boundingBox?: FaceBox }[], x: number, y: number) {
+  for (const { boundingBox: box } of detections) {
+    if (!box || box.width <= 0 || box.height <= 0 || faces.length >= 2) continue
+    const originX = x + box.originX, originY = y + box.originY
+    const matches = faces.some(face =>
+      Math.abs(originX + box.width / 2 - face.originX - face.width / 2) < Math.max(box.width, face.width) * 0.6 &&
+      Math.abs(originY + box.height / 2 - face.originY - face.height / 2) < Math.max(box.height, face.height) * 0.6)
+    if (!matches) faces.push({ ...box, originX, originY })
+  }
+}
+
+// Confirm missing / multiple faces within a few seconds. Keep the longer
+// grace period for a person moving sideways. Stale samples break the streak.
 export function framingChanges() {
-  let last = 0, run = 0, current: number | 'offset' = 1, published: number | 'offset' = 1
+  let last = 0, since = 0, run = 0, current: number | 'offset' = 1, published: number | 'offset' = 1
   return (count: number | 'offset', now: number): FrameEvent | undefined => {
-    run = current === count && now - last < 3500 ? run + 1 : 1
+    const fresh = now - last < 3500
+    const singleAgain = (published === 0 || published === 2) && fresh &&
+      (current === 1 || current === 'offset') && (count === 1 || count === 'offset')
+    run = current === count && fresh ? run + 1 : 1
+    if (run === 1) since = now
     current = count
     last = now
-    if (published === current || run < (current === 1 ? 2 : 4)) return
+    // A face returning at the edge ends the previous gap before the offset grace period expires.
+    if (singleAgain) {
+      published = 1
+      return 'frame-single'
+    }
+    if (published === current || run < (current === 1 ? 2 : 3)) return
+    if (current === 'offset' && now - since < 6000) return
     const prior = published
     published = current
     if (current === 'offset') return 'frame-offset'
@@ -39,40 +63,27 @@ export function startFrameCheck(
   createWorker: () => Worker,
 ) {
   let worker: Worker | undefined, timer = 0, deadline = 0
-  let closed = false
+  let closed = false, sampled = false
+  let changes = framingChanges()
   function stop(failed = false) {
     if (closed) return
     closed = true
-    document.removeEventListener('visibilitychange', visibility)
     window.clearTimeout(timer)
     window.clearTimeout(deadline)
     worker?.terminate()
     if (failed) {
       status('unavailable')
       report('frame-unavailable')
-    } else if (worker) report('frame-check-off')
+    } else if (sampled) report('frame-check-off')
     worker = undefined
   }
 
-  function visibility() {
-    if (closed) return
-    if (document.hidden) {
-      if (worker) {
-        window.clearTimeout(timer)
-        window.clearTimeout(deadline)
-        worker.terminate()
-        worker = undefined
-        report('frame-check-off')
-      }
-      status('paused')
-      return
-    }
-    if (worker) return
+  // A tab switch is a separate event. During consented questions keep using
+  // the already shared camera while it supplies fresh frames, even when hidden.
+  function start() {
     try {
       const active = worker = createWorker()
-      let sampled = false
-      let changes = framingChanges()
-      const valid = () => worker === active && !document.hidden && !closed
+      const valid = () => worker === active && !closed
       const fail = () => { if (valid()) stop(true) }
       const sample = async () => {
         if (!valid()) return
@@ -80,15 +91,14 @@ export function startFrameCheck(
           const canvas = camera()
           if (!canvas || canvas.hidden || !canvas.width || !canvas.height) {
             // A missing preview must never become a no-face observation.
-            if (sampled) {
-              sampled = false
-              changes = framingChanges()
-              status('paused')
-              report('frame-check-off')
-            }
+            if (sampled) report('frame-check-off')
+            sampled = false
+            changes = framingChanges()
+            status('paused')
             timer = window.setTimeout(sample, 1000)
             return
           }
+          deadline = window.setTimeout(fail, 10000)
           const bitmap = await createImageBitmap(canvas)
           if (!valid()) { bitmap.close(); return }
           active.postMessage(bitmap, [bitmap])
@@ -100,7 +110,6 @@ export function startFrameCheck(
       active.onmessage = ({ data }) => {
         if (!valid()) return
         window.clearTimeout(deadline)
-        deadline = window.setTimeout(fail, 10000)
         if (data === 'ready') {
           void sample()
           return
@@ -113,14 +122,13 @@ export function startFrameCheck(
         }
         const event = changes(data, performance.now())
         if (event) {
-          status(data === 'offset' ? 'offset' : data === 1 ? 'checking' : data === 0 ? 'empty' : 'multiple')
+          status(event === 'frame-offset' ? 'offset' : event === 'frame-empty' ? 'empty' : event === 'frame-multiple' ? 'multiple' : 'checking')
           report(event)
         }
-        timer = window.setTimeout(sample, 2000)
+        timer = window.setTimeout(sample, 750)
       }
     } catch { stop(true) }
   }
-  document.addEventListener('visibilitychange', visibility)
-  visibility()
+  start()
   return () => stop()
 }

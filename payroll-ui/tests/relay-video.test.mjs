@@ -14,22 +14,23 @@ function camera() {
   return { track, getTracks: () => [track], getVideoTracks: () => [track] }
 }
 
-function harness({ stall = false, display, onCamera } = {}) {
+function harness({ stall = false, display, onCamera, onScreenBlocked } = {}) {
   const stream = camera()
   const player = Object.assign(new EventTarget(), {
     readyState: 2, videoWidth: 2, videoHeight: 2,
     play: () => stall ? new Promise(() => {}) : Promise.resolve(),
   })
   const formats = [], sent = []
-  let output
+  let output, tick
   const states = {}
   const exports = {}
   runInNewContext(outputText, {
     exports, AbortController, performance,
     navigator: { mediaDevices: { getUserMedia: async options => { onCamera?.(options); return stream }, getDisplayMedia: display } },
     document: { createElement: tag => tag === 'video' ? player : { getContext: () => ({}) } },
-    window: { clearTimeout, setTimeout, setInterval: () => 1, clearInterval: () => {} },
+    window: { clearTimeout, setTimeout, setInterval: fn => { tick = fn; return 1 }, clearInterval: () => {} },
     VideoEncoder: class {
+      state = 'configured'
       constructor(options) { output = options.output }
       reset() {}
       configure({ width, height }) { formats.push([width, height]) }
@@ -39,9 +40,10 @@ function harness({ stall = false, display, onCamera } = {}) {
   const video = new exports.RelayVideo({
     canSend: () => true, send: packet => { sent.push(packet); return true },
     onRemote: () => {},
+    onScreenBlocked,
     onLocal: (name, state) => { states[name] = state },
   })
-  return { video, stream, player, formats, states, sent, encode: chunk => output(chunk), ...exports }
+  return { video, stream, player, formats, states, sent, tick: () => tick(), encode: chunk => output(chunk), ...exports }
 }
 
 test('FrevDesk restores active sources before frames, drops stale frames and respects Stop during recovery', async () => {
@@ -158,22 +160,56 @@ test('a required monitor is checked before publication and rejected tracks are r
   for (const surface of ['window', 'browser', undefined, 'monitor']) {
     const stream = camera()
     stream.track.getSettings = () => ({ displaySurface: surface })
-    const { video, player, formats, states, EntireScreenRequired } = harness({ display: async options => {
-      assert.equal(options.video.displaySurface, 'monitor')
-      return stream
-    } })
+    const rejected = []
+    const { video, player, formats, states, sent, EntireScreenRequired } = harness({
+      onScreenBlocked: (error, active) => rejected.push([error.selection, active]),
+      display: async options => {
+        assert.equal(options.video.displaySurface, 'monitor')
+        assert.equal(options.surfaceSwitching, 'exclude')
+        return stream
+      },
+    })
     player.videoWidth = 960
     player.videoHeight = 540
     if (surface === 'monitor') {
       await video.start('screen', undefined, true)
       assert.equal(states.screen, 'active')
       assert.equal(video.displaySurface, 'monitor')
+      assert.deepEqual(rejected, [])
       video.stop('screen')
     } else {
-      await assert.rejects(video.start('screen', undefined, true), EntireScreenRequired)
+      const choice = surface === 'browser' ? 'tab' : surface ?? 'unverified'
+      await assert.rejects(video.start('screen', undefined, true), error => {
+        assert.ok(error instanceof EntireScreenRequired)
+        if (surface) assert.ok(error.message.includes('You selected a ' + choice))
+        else assert.match(error.message, /verify the entire screen/)
+        assert.match(error.message, /Entire Screen.*screen preview.*Share/)
+        return true
+      })
+      assert.deepEqual(rejected, [[choice, false]])
       assert.equal(formats.length, 0)
+      assert.equal(sent.length, 0)
     }
     assert.equal(states.screen, 'off')
     assert.equal(stream.track.readyState, 'ended')
   }
+})
+
+test('switching from a monitor to a window stops the share before the next frame', async () => {
+  const stream = camera()
+  let surface = 'monitor'
+  stream.track.getSettings = () => ({ displaySurface: surface })
+  const rejected = []
+  const { video, player, states, sent, tick } = harness({
+    display: async () => stream, onScreenBlocked: (error, active) => rejected.push([error.selection, active]),
+  })
+  player.videoWidth = 960
+  player.videoHeight = 540
+  await video.start('screen', undefined, true)
+  surface = 'window'
+  tick()
+  assert.equal(states.screen, 'off')
+  assert.equal(stream.track.readyState, 'ended')
+  assert.deepEqual(rejected, [['window', true]])
+  assert.deepEqual(sent.map(packet => JSON.parse(packet).active), [true, false])
 })

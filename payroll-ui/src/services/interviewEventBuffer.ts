@@ -1,6 +1,7 @@
 // Payload-free, candidate-reported browser evidence only. Never queues answers, clipboard contents or credentials.
 export const interviewBrowserEvents = new Set(['focus', 'blur', 'visibility-hidden', 'visibility-visible', 'fullscreen-exit', 'camera-off', 'camera-on', 'microphone-off', 'microphone-on', 'device-disconnected', 'connection-lost', 'reconnected', 'copy', 'paste', 'page-exit', 'page-reload',
   'question-hidden', 'question-window', 'screen-on', 'screen-off', 'screen-window', 'screen-tab', 'screen-monitor', 'window-resized',
+  'screen-blocked-tab', 'screen-blocked-window', 'screen-blocked-unverified',
   'frame-empty', 'frame-multiple', 'frame-single', 'frame-offset', 'frame-centered', 'frame-check-on', 'frame-check-off', 'frame-unavailable'])
 export type BufferedInterviewEvent = { eventKey: string; kind: string; offsetMs?: number; capturedAt: number }
 type Options = {
@@ -80,9 +81,10 @@ export class InterviewEventBuffer {
     } catch (error) {
       if (this.stopped) return
       const status = typeof error === 'object' && error ? (error as { status?: number }).status : undefined
-      // A frame observation can reach an older API during rollout or arrive after a handoff.
+      // An optional observation can reach an older API during rollout or arrive after a handoff.
       // Drop that observation only, without disabling later camera, focus or screen reports.
-      if (this.queue[0]?.kind.startsWith('frame-') && (status === 400 || status === 403 || status === 409)) {
+      const kind = this.queue[0]?.kind
+      if ((kind?.startsWith('frame-') || kind?.startsWith('screen-blocked-')) && (status === 400 || status === 403 || status === 409)) {
         this.queue.shift()
         this.retrying = false
       } else if (status && [400, 401, 403, 404, 409, 410, 413].includes(status)) {

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { InterviewSessionClient } from '../services/internalInterviewService'
 import type { InternalInterviewEvent, InternalInterviewView } from '../types/internalInterviews'
 import type { CaptureState, VideoSource } from '../shared/RelayVideo'
@@ -24,6 +24,9 @@ type Props = GuidedInterview & {
   connected: boolean
   blocked: boolean
   prepare: () => Promise<string>
+  microphoneOn: boolean
+  joinWithMic: boolean
+  setJoinWithMic: (enabled: boolean) => void
   onEvent: (kind: string) => void
   ownCamera: () => HTMLCanvasElement | undefined
 }
@@ -32,8 +35,8 @@ function FrameConsent({ enabled, change }: { enabled: boolean; change: (value: b
   return <label className="fg-frame-consent">
     <input type="checkbox" checked={enabled} onChange={e => change(e.target.checked)} />
     <span><strong>Check my camera framing during AI questions (optional)</strong>
-      On by default. Your device estimates face count and position. The panel sees check status and durations. Sustained reports of no face, multiple faces or a face off centre lower the session trust score. Lighting can affect detection.
-      This check sends no images and does not identify you or track your eyes. You can stop anytime without penalty. Session trust does not change your interview marks.
+      While sharing, this runs on your device even in another tab. The panel sees how long no face, multiple faces or an off-centre face are detected. These can lower session trust. Lighting affects detection.
+      No images are sent by this check. Stop anytime without penalty. Interview marks are unaffected.
     </span>
   </label>
 }
@@ -45,9 +48,11 @@ const frameStatus: Record<FrameState, string> = {
 
 function ActiveFraming({ ownCamera, onEvent, stop }: Pick<Props, 'ownCamera' | 'onEvent'> & { stop: () => void }) {
   const [status, setStatus] = useState<FrameState>('loading')
-  useEffect(() => startFrameCheck(ownCamera, onEvent, setStatus, () =>
+  const report = useRef(onEvent)
+  useLayoutEffect(() => { report.current = onEvent }, [onEvent])
+  useEffect(() => startFrameCheck(ownCamera, event => report.current(event), setStatus, () =>
     new Worker(new URL('../services/interviewFrame.worker.ts', import.meta.url), { type: 'module' })),
-  [ownCamera, onEvent])
+  [ownCamera])
   return <button type="button" className="fg-frame" onClick={stop}>
     <span role="status">Framing · {frameStatus[status]}</span> · {status === 'unavailable' ? 'Dismiss' : 'Stop'}
   </button>
@@ -92,7 +97,7 @@ export default function FrevMeetGuide(props: Props) {
   const canCheck = candidate && view.isCandidate && view.status === 'Live' && !!view.consentAtUtc
     && view.transcriptionConsent && view.configuration.mode !== 'Human' && (requested || active)
   const phase = props.events.findLast(e => ['question', 'questions-finished', 'session-ai', 'session-human'].includes(e.kind))
-  const checkNow = canCheck && reporting && ready && !warning && phase?.kind === 'question'
+  const checkNow = canCheck && active && connected && ready && phase?.kind === 'question'
     && (!remaining || remaining.seconds > 0)
   if ((!canCheck || prompt || warning) && preferences) setPreferences(false)
   const resize = !!lastChange && now - Date.parse(lastChange.replace(/Z?$/, 'Z')) < 15000
@@ -158,10 +163,10 @@ export default function FrevMeetGuide(props: Props) {
         <WorkspaceIcon icon="pilot"/>{requested ? 'Waiting · Cancel' : 'Start AI questions'}
       </button>}
     {host && activity.declined && !active && !requested && <b className="fg-flag">Candidate chose to wait</b>}
-    {host && active && <div className="fg-observe" aria-live="polite" title="Browser reports for review. Window changes do not identify other apps.">
+    {host && (active || requested) && <div className="fg-observe" aria-live="polite" title="Browser reports for review. Window changes do not identify other apps.">
       <b className={camera !== 'Camera on' ? 'fg-flag' : ''}>{camera || 'Camera unconfirmed'}</b>
       <b className={screen !== 'Full screen' ? 'fg-flag' : ''}>{screen || 'Share unconfirmed'}</b>
-      {(focus || resize) && <b className="fg-flag">{focus || 'Window resized'}</b>}
+      {active && (focus || resize) && <b className="fg-flag">{focus || 'Window resized'}</b>}
     </div>}
     {candidate && active && !ready && !prompt && <button className="fg-launch" onClick={() => setDeferred(false)}>Resume questions · Restore camera & screen</button>}
     {canCheck && active && !prompt && phase?.kind !== 'questions-finished' && (
@@ -201,15 +206,20 @@ export default function FrevMeetGuide(props: Props) {
     </MeetingPrompt>}
     {prompt && <MeetingPrompt className="fg-invite" icon="pilot" title={requested ? 'Join the AI interview' : 'Restore camera and screen'} busy={pending} close={decline}>
       <div className="fg-role">{view.positionTitle} · {view.roundCode}</div>
-      <p>{requested ? 'Your host invited you to answer FrevoPilot questions here.' : 'Restore your camera and screen to continue answering. The interview timer is still running.'} Choose <b>Entire Screen</b>. A tab or window won’t work. Everyone in the room will see your screen. Close private content first.</p>
+      <p>{!requested && 'The timer is still running. '}Close private content first. Everyone in the room will see your screen.</p>
+      {capture.screen !== 'active' && <p className="fg-picker-help">Under <b>Entire Screen</b>, click the <b>screen preview</b> even if there’s only one. Then click <b>Share</b>. The panel can see which type you select.</p>}
       <div className="fg-checks">
         <strong data-on={capture.screen === 'active'}>{capture.screen === 'active' ? '✓ Sharing entire screen' : 'Share entire screen'}</strong>
         <strong data-on={capture.camera === 'active'}>{capture.camera === 'active' ? '✓ Camera on' : 'Enable camera'}</strong>
       </div>
-      <p className="fg-policy">Keep this tab visible and the interview window in focus. Switching tabs, leaving the window or minimizing it gives a warning. <b>The fourth switch ends the meeting for everyone.</b> The panel sees window changes and a session trust score based on camera and screen coverage, switches and optional framing reports.</p>
+      {!props.microphoneOn && <label className="fg-frame-consent fg-mic-consent">
+        <input type="checkbox" disabled={disabled || choosing} checked={props.joinWithMic} onChange={e => props.setJoinWithMic(e.target.checked)} />
+        <span><strong>Turn on my microphone</strong>Everyone in the room will hear you. Uncheck to answer by typing.</span>
+      </label>}
+      <p className="fg-policy">Switching tabs, leaving this window or minimizing it triggers a warning. <b>The fourth switch ends the meeting for everyone.</b> The panel sees window changes and session trust based on camera, screen, switches and optional framing.</p>
       {canCheck && <FrameConsent enabled={framing} change={setFraming} />}
-      {alert}
       <footer>
+        {alert}
         <button className="fm-action" disabled={disabled} onClick={decline}>{requested ? 'Keep talking' : 'Later'}</button>
         <button className="fm-primary fg-join" disabled={disabled || choosing} onClick={open}>
           {pending ? 'Checking devices…' : requested ? 'Join AI interview' : 'Restore access'}<TapIcon/>
@@ -220,7 +230,10 @@ export default function FrevMeetGuide(props: Props) {
       <div className="fg-count">Warning {warnings} of 3</div>
       <p>{warnings === 3 ? 'This is your last warning. The next switch will end the interview for everyone.' :
         'Stay in this tab and keep the interview window in focus. The fourth switch ends the interview for everyone.'}</p>
-      <footer><button className="fm-primary" onClick={() => setSeen(warnings)}>Return to interview</button></footer>
+      <footer>
+        {framing && checkNow && <button className="fm-action" onClick={() => setFraming(false)}>Stop framing check</button>}
+        <button className="fm-primary" onClick={() => setSeen(warnings)}>Return to interview</button>
+      </footer>
     </MeetingPrompt>}
     {!prompt && !showTime && error && <button className="fg-error" onClick={() => setError('')}>{error} ×</button>}
   </div>

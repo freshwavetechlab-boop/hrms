@@ -236,6 +236,18 @@ public sealed class InternalInterviewPolicyTests
     }
 
     [Fact]
+    public void Blocked_screen_choices_report_type_only_even_before_acceptance()
+    {
+        var access = new InterviewAccess(Context(), Guided(), null);
+        foreach (var kind in new[] { "screen-blocked-tab", "screen-blocked-window", "screen-blocked-unverified" })
+        {
+            InternalInterviewPolicy.ValidateClientEvent(access, new(Guid.NewGuid().ToString(), kind, ""), Now);
+            Assert.Throws<InternalInterviewException>(() => InternalInterviewPolicy.ValidateClientEvent(
+                access, new(Guid.NewGuid().ToString(), kind, "window title"), Now));
+        }
+    }
+
+    [Fact]
     public void Browser_events_are_allowlisted_payload_free_self_reported_evidence()
     {
         var guided = Guided();

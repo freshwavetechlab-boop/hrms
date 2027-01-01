@@ -27,6 +27,17 @@ test('only confirmed switches count and intro, panel, blur and resize never prod
   assert.equal(guidedActivity(events).screen, 'Full screen')
   assert.equal(guidedActivity(events).focus, '')
 })
+test('rejected picker choices are visible while waiting and clear on a valid share without a switch warning', () => {
+  const events = [server('questions-requested')]
+  for (const [choice, label] of [['tab', 'Tab blocked'], ['window', 'Window blocked'], ['unverified', 'Unverified share blocked']]) {
+    events.push(candidate('screen-blocked-' + choice))
+    assert.equal(guidedActivity(events).screen, label)
+    assert.equal(guidedActivity(events).warnings, 0)
+  }
+  events.push(candidate('screen-monitor'), server('session-ai'))
+  assert.equal(guidedActivity(events).screen, 'Full screen')
+  assert.equal(guidedActivity(events).warnings, 0)
+})
 test('the confirmed deadline drives countdown including after extension', () => {
   const now = Date.now()
   const end = s => new Date(now + s * 1000).toISOString()

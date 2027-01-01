@@ -8,6 +8,7 @@ export function permissionBlocked(error: unknown) {
 export type InterviewDevicePreferences = {
   cameraId: string; microphoneId: string; speakerId: string;
   cameraEnabled: boolean; microphoneEnabled: boolean;
+  microphoneMutedByUser?: boolean
 }
 export const defaultInterviewDevices: InterviewDevicePreferences = {
   cameraId: '', microphoneId: '', speakerId: '', cameraEnabled: true, microphoneEnabled: true,

@@ -1,6 +1,6 @@
 import { playbackCue, readLipCues, type LipCue, type Mouth } from './interviewMotion'
 import processorUrl from '../shared/RelayVoice.worklet.js?url&no-inline'
-import { RelayVideo, type VideoSource } from '../shared/RelayVideo'
+import { RelayVideo, type EntireScreenRequired, type VideoSource } from '../shared/RelayVideo'
 import type { InterviewDevicePreferences } from './interviewDeviceCheck'
 
 export type Peer = { slot: number; name: string; muted: boolean; hand: boolean }
@@ -21,6 +21,7 @@ type Callbacks = {
   canvas: (slot: number, source: VideoSource) => HTMLCanvasElement | undefined
   video: (slot: number, source: VideoSource, active: boolean) => void
   capture: (source: VideoSource, state: 'off' | 'starting' | 'active') => void
+  screenBlocked: (selection: EntireScreenRequired['selection']) => void
   error: (message: string) => void
   mute: (value: boolean) => void
   speaking: (slot: number, active: boolean) => void
@@ -67,6 +68,11 @@ export class FrevMeetMedia {
         return options.send(packet)
       },
       onLocal: (source, state) => { if (!this.closed) options.capture(source, state) },
+      onScreenBlocked: (error, wasSharing) => {
+        if (this.closed) return
+        options.screenBlocked(error.selection)
+        if (wasSharing) options.error(error.message)
+      },
       onFailure: () => options.error('Video stopped. Try sharing again.'),
       onRemote: () => {}, draw: () => {},
     })
@@ -138,6 +144,8 @@ export class FrevMeetMedia {
     node.connect(destination)
     return node
   }
+
+  get microphoneActive() { return !!this.mic?.active && !!this.input && !this.closed }
 
   async unmute() {
     if (this.closed || this.mic) return

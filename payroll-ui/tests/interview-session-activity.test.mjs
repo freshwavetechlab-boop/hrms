@@ -120,6 +120,15 @@ test('optional frame reports remain separate and have no effect on device covera
   assert.equal(result.coverage.percent, 100)
 })
 
+test('a blocked picker choice is neither a switch nor a published partial screen', () => {
+  const result = review(event(3, 'screen-blocked-tab', 12000), event(4, 'screen-blocked-window', 13000),
+    event(5, 'screen-blocked-unverified', 15000), event(6, 'screen-monitor', 16000))
+  assert.equal(result.counts.screen, 0)
+  assert.equal(result.counts.focus, 0)
+  assert.equal(result.coverage.percent, 100)
+  assert.equal(result.timeline.filter(row => row.kind.startsWith('screen-blocked-')).length, 3)
+})
+
 test('overlapping camera and screen interruptions are deducted once even if delivery was delayed or duplicated', () => {
   const result = review(event(6, 'camera-on', 17000, { createdAtUtc: at(25000) }), event(7, 'screen-monitor', 20000),
     event(5, 'screen-window', 14000), event(4, 'screen-off', 13000), event(3, 'camera-off', 12000),

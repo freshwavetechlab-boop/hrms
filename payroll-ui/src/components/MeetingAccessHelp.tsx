@@ -1,4 +1,5 @@
 import { interviewDeviceError, permissionBlocked, type MeetingAccessIssue } from '../services/interviewDeviceCheck'
+import { EntireScreenRequired } from '../shared/RelayVideo'
 import MeetingPrompt from './MeetingPrompt'
 import './FrevMeet.css'
 
@@ -17,7 +18,8 @@ export default function MeetingAccessHelp({ issue: { kind, error }, close, retry
       ? <p>Open the HTTPS meeting link directly in Chrome or Edge to use your devices.</p>
       : screen ? unsupported
         ? <p>This browser can’t share your screen. You can still watch presentations here. To present, open the meeting on a computer in Chrome or Edge.</p>
-        : entireScreen ? <p>Choose <b>Entire Screen</b> and select Share. Close private content first. A tab, window or unverified source cannot be shared in this interview.</p>
+        : entireScreen && error instanceof EntireScreenRequired ? <p role="alert">{error.message}</p>
+        : entireScreen ? <p>Close private content first. Choose <b>Entire Screen</b>, click the screen preview, then click <b>Share</b>.</p>
         : <p>Choose a tab, window or screen in the browser picker, then select Share.</p>
       : denied ? <ol className="fm-permission-steps">
         <li>In Chrome, tap the site controls next to the address, then <b>Permissions</b>.</li>

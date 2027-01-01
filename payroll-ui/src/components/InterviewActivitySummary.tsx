@@ -59,7 +59,7 @@ function TrustBreakdown({ activity }: { activity: Activity }) {
       <b data-loss={!!rule.deduction}>{rule.deduction == null ? '—' : rule.deduction ? '−' + rule.deduction : '0'}</b>
     </div>)}
     <span>Start with device coverage. Subtract the points shown, down to zero. A switch counts once until the tab or window regains focus.</span>
-    <span>{observed ? 'Framing counts only while the optional check runs. Four consecutive readings confirm a change. Extra time starts at detection.'
+    <span>{observed ? 'Framing requires three consecutive readings. Off-centre alerts require at least six seconds. Extra time starts at detection.'
       : 'No framing reports. Only device coverage and tab or window switches are included.'}</span>
   </div>
 }
@@ -74,6 +74,8 @@ export function InterviewActivitySummary({ view, events, onOpen }: Props & { onO
   const current = timeline.filter(row => row.ongoing && ongoingKinds.has(row.kind))
   return <section className="iv-activity-summary" aria-label="Session activity for panel review">
     <TrustTitle activity={activity}/>
+    {!activity.coverage && activity.counts.connection > 0 &&
+      <span>Connection interrupted. Device time is incomplete, so the total is unavailable.</span>}
     <div className="iv-activity-counts">
       {trust.rules.map(rule => <span key={rule.label}>{rule.label}
         <b>{rule.count ?? '—'}{!!rule.deduction && <em>−{rule.deduction} {rule.deduction === 1 ? 'pt' : 'pts'}</em>}</b>

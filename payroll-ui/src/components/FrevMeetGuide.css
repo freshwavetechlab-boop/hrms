@@ -25,6 +25,8 @@
 .fg-checks { justify-content:flex-start; }
 .fg-checks strong { flex:auto; padding:12px; border-radius:12px; background:#ddecff; color:#104f9c; text-align:center; }
 .fg-checks strong[data-on="true"] { background:#d2f9ed; color:#056248; }
+.fg-picker-help { padding:10px 12px; border-left:3px solid #1682d1; border-radius:9px; color:#134872; background:#e3f3ff; }
+.fg-controls .fg-mic-consent { background:#f5fcff; padding-block:9px; }
 .fg-policy { padding:12px 16px; border-radius:14px; color:#70440b; background:#fff3d9; }
 .fg-frame-consent {
   display:flex; gap:10px; align-items:flex-start; cursor:pointer; margin-block:12px;
@@ -39,10 +41,19 @@
   width:min(94vw,620px); padding:clamp(18px,3vw,32px); background:linear-gradient(145deg,#e3f3ff,#fff 56%,#f3f9ff);
 }
 .fg-controls dialog.fm-prompt p { margin:16px 0; }
-.fg-controls dialog.fg-invite h2 { font-size:clamp(22px,4vw,28px); margin-bottom:4px; }
+.fg-controls dialog.fg-invite h2 { font-size:clamp(22px,4vw,28px); margin-bottom:5px; }
 .fg-controls dialog.fg-invite h2 > .module-artwork.ui-icon { width:54px; height:52px; }
 .fg-role { color:#0c60ac; font-weight:650; font-size:16px; }
-.fg-controls dialog.fg-invite footer { align-items:center; gap:14px; }
+.fg-controls dialog.fm-prompt.fg-invite { padding:18px 22px; overflow:auto; }
+.fg-controls dialog.fg-invite p { font-size:14px; line-height:1.4; margin:9px 0; }
+.fg-invite .fg-frame-consent { margin:9px 0; padding:9px 11px; line-height:1.4; }
+.fg-invite .fg-checks strong { font-size:14px; padding:8px 10px; }
+.fg-controls dialog.fg-invite footer { align-items:center; gap:10px; margin-top:10px; }
+.fg-invite footer .fm-alert { order:-2; flex:1 0 100%; margin:0; padding:9px 12px; font-size:14px; border-radius:12px; }
+.fg-controls dialog.fg-invite[open] footer {
+  position:sticky; bottom:-18px; margin-bottom:-18px; padding:10px 0 18px;
+  background:linear-gradient(180deg,transparent,#f4faff 10px,#f4faff);
+}
 .fg-controls dialog.fg-invite footer .fg-join {
   display:flex; gap:18px; align-items:center; justify-content:center; flex:1 1 245px; font-size:18px;
   padding:15px; border-radius:15px; box-shadow:0 4px #044681,0 8px 20px #15539238,inset 0 1px #79caff;

@@ -6,6 +6,8 @@ const browserLabels = new Map(Object.entries({
   'frame-check-off': 'Frame check stopped', 'frame-unavailable': 'Frame check unavailable',
   'question-hidden': 'Question tab hidden', 'question-window': 'Interview window lost focus', 'screen-on': 'Screen sharing on', 'screen-off': 'Screen sharing stopped',
   'screen-window': 'Sharing a window', 'screen-tab': 'Sharing a tab', 'screen-monitor': 'Sharing a full screen',
+  'screen-blocked-tab': 'Tab selected · sharing blocked', 'screen-blocked-window': 'Window selected · sharing blocked',
+  'screen-blocked-unverified': 'Screen type unverified · sharing blocked',
   'window-resized': 'Interview window resized', 'questions-accepted': 'Candidate opened questions',
   'questions-declined': 'Candidate chose to continue talking',
   focus: 'Window active', blur: 'Window inactive', 'visibility-hidden': 'Interview tab hidden',
