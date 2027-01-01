@@ -25,27 +25,59 @@ function useInterviewActivity({ view, events }: Props) {
   return useMemo(() => interviewSessionActivity(view, events, now), [view, events, now])
 }
 
+type Activity = NonNullable<ReturnType<typeof interviewSessionActivity>>
+
+function TrustTitle({ activity, report = false }: { activity: Activity; report?: boolean }) {
+  const { coverage, trust, observed } = activity
+  const Title = report ? 'h2' : 'strong'
+  return <div className="iv-activity-title">
+    <div>
+      <Title>Session trust</Title>
+      <span>Device coverage {coverage ? coverage.percent + '%' : 'unconfirmed'}</span>
+    </div>
+    <div className="iv-trust-score">
+      {trust.score != null && !observed && <span>Partial · no framing</span>}
+      <b>{trust.score ?? '—'}{trust.score != null && <small>/100</small>}</b>
+    </div>
+  </div>
+}
+
+function TrustBreakdown({ activity }: { activity: Activity }) {
+  const { coverage, trust, observed } = activity
+  return <div className="iv-trust-breakdown">
+    <div className="iv-trust-line">
+      <span>Camera + entire screen{coverage && <small>{duration(coverage.coveredMs)} of {duration(coverage.totalMs)}</small>}</span>
+      <b>{coverage ? coverage.percent + ' pts' : 'Unknown'}</b>
+    </div>
+    {trust.rules.map(rule => <div className="iv-trust-line" key={rule.label}>
+      <span>{rule.label}{rule.count != null && <strong> × {rule.count}</strong>}
+        <small>{rule.points} pt{rule.points === 1 ? '' : 's'} each
+          {rule.stepSeconds && ' + 1 per full ' + rule.stepSeconds + 's in each episode'}
+          {!!rule.extra && ' (' + rule.extra + (rule.extra === 1 ? ' interval)' : ' intervals)')}
+          {' · Max ' + rule.cap}</small>
+      </span>
+      <b data-loss={!!rule.deduction}>{rule.deduction == null ? '—' : rule.deduction ? '−' + rule.deduction : '0'}</b>
+    </div>)}
+    <span>Start with device coverage. Subtract the points shown, down to zero. A switch counts once until the tab or window regains focus.</span>
+    <span>{observed ? 'Framing counts only while the optional check runs. Four consecutive readings confirm a change. Extra time starts at detection.'
+      : 'No framing reports. Only device coverage and tab or window switches are included.'}</span>
+  </div>
+}
+
 export function InterviewActivitySummary({ view, events, onOpen }: Props & { onOpen?: () => void }) {
   const activity = useInterviewActivity({ view, events })
   if (!activity) return null
-  const { coverage, counts, framing, observed, frameState, timeline } = activity
+  const { trust, observed, frameState, timeline } = activity
   const live = view.status === 'Live' && activity.guided
   const framingLabel = frameState === 'frame-unavailable' ? 'Unavailable' : frameState === 'frame-check-off' ? 'Paused / off'
     : frameState ? 'Active' : live ? 'Unconfirmed' : observed ? 'Reported' : 'No reports'
   const current = timeline.filter(row => row.ongoing && ongoingKinds.has(row.kind))
   return <section className="iv-activity-summary" aria-label="Session activity for panel review">
-    <div className="iv-activity-title">
-      <div><strong>Session trust</strong>
-        <span>Camera + entire screen coverage</span></div>
-      <b title={coverage ? duration(coverage.coveredMs) + ' of ' + duration(coverage.totalMs) : 'Waiting for complete device timings'}>
-        {coverage ? coverage.percent + '%' : '—'}
-      </b>
-    </div>
+    <TrustTitle activity={activity}/>
     <div className="iv-activity-counts">
-      <span>Tab / window <b>{counts.focus}</b></span>
-      <span>No face <b>{observed ? framing.empty : '—'}</b></span>
-      <span>Multiple faces <b>{observed ? framing.multiple : '—'}</b></span>
-      <span>Off centre <b>{observed ? framing.offset : '—'}</b></span>
+      {trust.rules.map(rule => <span key={rule.label}>{rule.label}
+        <b>{rule.count ?? '—'}{!!rule.deduction && <em>−{rule.deduction} {rule.deduction === 1 ? 'pt' : 'pts'}</em>}</b>
+      </span>)}
     </div>
     <div className="iv-activity-notice">
       <span>Framing · {framingLabel}</span>
@@ -54,7 +86,11 @@ export function InterviewActivitySummary({ view, events, onOpen }: Props & { onO
     {current.map(row => <div className="iv-activity-current" key={row.id}>
       <strong>{activityLabel(row.kind)}</strong> · {duration(row.elapsedMs!)}
     </div>)}
-    <span>Browser estimates. Focus and framing don’t affect scores.</span>
+    <details className="iv-trust-details">
+      <summary>How points are calculated</summary>
+      <TrustBreakdown activity={activity}/>
+    </details>
+    <span>Session conditions only. These estimates do not establish cheating or change interview marks.</span>
   </section>
 }
 
@@ -67,28 +103,16 @@ function ActivityClock({ ms }: { ms: number }) {
 export function SessionActivity({ view, events }: Props) {
   const activity = useInterviewActivity({ view, events })
   if (!activity) return null
-  const { started, counts, framing, observed, coverage, timeline } = activity
+  const { started, counts, coverage, timeline } = activity
   return <section className="ire-section ire-activity" aria-label="Candidate browser reports">
-    <header>
-      <div>
-        <h2>Session trust · Device coverage</h2>
-        <p>Share of AI question time with camera and entire screen reported on.</p>
-      </div>
-      <div>
-        <strong>{coverage ? coverage.percent + '%' : 'Unknown'}</strong>
-        {coverage && <p>{duration(coverage.coveredMs)} of {duration(coverage.totalMs)}</p>}
-      </div>
-    </header>
+    <header><TrustTitle activity={activity} report/></header>
     {!started ? <p>No FrevoPilot question session recorded.</p>
       : !coverage && <p>Incomplete timing or device reports. Coverage cannot be confirmed.</p>}
+    {started && <TrustBreakdown activity={activity}/>}
     <dl>
-      <div><dt>Tab or window</dt><dd>{counts.focus}</dd></div>
       <div><dt>Camera off</dt><dd>{counts.camera}</dd></div>
       <div><dt>Screen changes</dt><dd>{counts.screen}</dd></div>
       <div><dt>Connection lost</dt><dd>{counts.connection}</dd></div>
-      <div><dt>No face</dt><dd>{observed ? framing.empty : '—'}</dd></div>
-      <div><dt>Multiple faces</dt><dd>{observed ? framing.multiple : '—'}</dd></div>
-      <div><dt>Off centre</dt><dd>{observed ? framing.offset : '—'}</dd></div>
     </dl>
     <p>Counts cover AI questions only. Browser reports can be incomplete. Lighting and camera placement affect framing.
       These signals cannot establish gaze or outside assistance. They do not change interview marks.</p>

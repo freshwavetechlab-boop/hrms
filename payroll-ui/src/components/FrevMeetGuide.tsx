@@ -32,8 +32,8 @@ function FrameConsent({ enabled, change }: { enabled: boolean; change: (value: b
   return <label className="fg-frame-consent">
     <input type="checkbox" checked={enabled} onChange={e => change(e.target.checked)} />
     <span><strong>Check my camera framing during AI questions (optional)</strong>
-      On by default. Your device estimates face count and position. The panel sees when the check runs, pauses or fails and how long it detects no face, several faces or a face far from centre.
-      This check sends no images and does not identify you or track your eyes. Lighting can affect results. You can stop anytime without affecting your answers.
+      On by default. Your device estimates face count and position. The panel sees check status and durations. Sustained reports of no face, multiple faces or a face off centre lower the session trust score. Lighting can affect detection.
+      This check sends no images and does not identify you or track your eyes. You can stop anytime without penalty. Session trust does not change your interview marks.
     </span>
   </label>
 }
@@ -206,7 +206,7 @@ export default function FrevMeetGuide(props: Props) {
         <strong data-on={capture.screen === 'active'}>{capture.screen === 'active' ? '✓ Sharing entire screen' : 'Share entire screen'}</strong>
         <strong data-on={capture.camera === 'active'}>{capture.camera === 'active' ? '✓ Camera on' : 'Enable camera'}</strong>
       </div>
-      <p className="fg-policy">Keep this tab visible and the interview window in focus. Switching tabs, leaving the window or minimizing it gives a warning. <b>The fourth switch ends the meeting for everyone.</b> The panel can review focus, window size changes and sharing status.</p>
+      <p className="fg-policy">Keep this tab visible and the interview window in focus. Switching tabs, leaving the window or minimizing it gives a warning. <b>The fourth switch ends the meeting for everyone.</b> The panel sees window changes and a session trust score based on camera and screen coverage, switches and optional framing reports.</p>
       {canCheck && <FrameConsent enabled={framing} change={setFraming} />}
       {alert}
       <footer>

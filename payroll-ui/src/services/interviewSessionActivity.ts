@@ -17,6 +17,7 @@ const sectionEnds = new Set(['session-human', 'questions-finished', 'session-com
 const frameChanges = new Set(['frame-empty', 'frame-multiple', 'frame-offset', 'frame-single', 'frame-centered', 'frame-check-on', 'frame-check-off', 'frame-unavailable'])
 const frameAlerts = new Set(['frame-empty', 'frame-multiple', 'frame-offset'])
 const framingIntervals = new Set(['position', 'check'])
+const offsetStepMs = 10_000
 const isCommand = (event: InternalInterviewEvent) => event.source === 'server' || event.source === 'panel-section' ||
   (event.source === 'configured-flow' && event.kind === 'questions-finished')
 const candidateBrowser = (event: InternalInterviewEvent) => event.actor === 'candidate' && event.source === 'candidate-reported'
@@ -24,6 +25,33 @@ const candidateBrowser = (event: InternalInterviewEvent) => event.actor === 'can
 type ActivityRow = {
   id: number; kind: string; at: number; received: string; interval?: boolean
   elapsedMs?: number; ongoing?: boolean; endedAt?: number; receiptOnly?: boolean
+}
+
+// Panel-only summary of the session conditions. Keep this independent of
+// interview marks, the AI evaluator and the server's switch warning limit.
+function sessionTrust(coveragePercent: number | undefined, focus: number,
+  framing: { empty: number; multiple: number; offset: number }, observed: boolean,
+  timeline: ActivityRow[], offsetStarts: Set<number>) {
+  let sectionEnd: number | undefined
+  let extra = 0
+  for (const row of timeline) {
+    if (row.kind === 'session-ai') sectionEnd = row.endedAt
+    if (!offsetStarts.has(row.id) || row.elapsedMs == null) continue
+    // Each sustained episode starts its own clock. Ignore any worker
+    // shutdown delay after the panel takes over or questions finish.
+    const elapsed = Math.min(row.elapsedMs, (sectionEnd ?? Infinity) - row.at)
+    extra += Math.floor(Math.max(0, elapsed) / offsetStepMs)
+  }
+  const rules = [
+    { label: 'Tab / window', count: focus, points: 5, cap: 20 },
+    { label: 'No face', count: observed ? framing.empty : null, points: 3, cap: 15 },
+    { label: 'Multiple faces', count: observed ? framing.multiple : null, points: 5, cap: 20 },
+    { label: 'Off centre', count: observed ? framing.offset : null, points: 1, cap: 10, extra, stepSeconds: offsetStepMs / 1000 },
+  ].map(rule => ({
+    ...rule, deduction: rule.count == null ? null : Math.min(rule.cap, rule.count * rule.points + (rule.extra ?? 0)),
+  }))
+  const deductions = rules.reduce((sum, rule) => sum + (rule.deduction ?? 0), 0)
+  return { rules, score: coveragePercent == null ? null : Math.max(0, coveragePercent - deductions) }
 }
 
 // The panel sees timings and labels only. Keep raw focus and visibility events
@@ -68,6 +96,8 @@ function activityTimeline(room: InternalInterviewEvent[], origin: number, liveNo
     if (questionEventId && (kind === 'answer' || kind === 'answer-timeout')) finish('turn-' + questionEventId, row)
     if (!browser) continue
     if (frameChanges.has(kind)) {
+      // Repeated reports of the same position do not restart its clock.
+      if (pending.get('position')?.kind === kind) continue
       finish('position', row)
       if (frameAlerts.has(kind)) begin('position', row)
       if (kind === 'frame-check-on') begin('check', row)
@@ -119,6 +149,7 @@ export function interviewSessionActivity(view: InternalInterviewView, events: In
   let measurable = (view.status === 'Completed' || liveNow != null) && Number.isFinite(origin)
   let frameState = ''
   const framing = { empty: 0, multiple: 0, offset: 0 }
+  const offsetStarts = new Set<number>()
   let sectionStart = 0, lastChange = 0, totalMs = 0, interruptedMs = 0
   // Count the union of camera and display gaps. Tab visibility, speech and
   // human feedback are deliberately independent from technical coverage.
@@ -185,7 +216,10 @@ export function interviewSessionActivity(view: InternalInterviewView, events: In
       if (event.kind !== frameState) {
         if (event.kind === 'frame-empty') framing.empty++
         if (event.kind === 'frame-multiple') framing.multiple++
-        if (event.kind === 'frame-offset') framing.offset++
+        if (event.kind === 'frame-offset') {
+          framing.offset++
+          offsetStarts.add(event.id)
+        }
       }
       frameState = event.kind
       continue
@@ -224,5 +258,6 @@ export function interviewSessionActivity(view: InternalInterviewView, events: In
     ? { totalMs, coveredMs, percent: Math.floor(coveredMs * 100 / totalMs) } : null
   const timeline = activityTimeline(room, origin, liveNow)
   const observed = frames.some(row => !['frame-unavailable', 'frame-check-off'].includes(row.kind))
-  return { started, guided, reports, counts, coverage, frames, framing, observed, frameState: guided ? frameState : '', timeline }
+  const trust = sessionTrust(coverage?.percent, counts.focus, framing, observed, timeline, offsetStarts)
+  return { started, guided, reports, counts, coverage, trust, frames, framing, observed, frameState: guided ? frameState : '', timeline }
 }

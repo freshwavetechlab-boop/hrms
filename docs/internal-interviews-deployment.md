@@ -28,7 +28,18 @@ For new AI or Hybrid rooms select **Security → Integrations → AI Integration
 4. Review the criteria and allowed follow-ups. **Approve for this round** stages the extra questions in the browser. **Save interview** stores the approved questions in the room snapshot. They follow the selected common questions and never update the shared job bank. If the source changed, discard the stale set and regenerate. Saved rooms do not regenerate on reopen. A model outage leaves the job bank available.
 5. After the interview, **Interviews → All answer reviews** filters retained rounds by cited criteria, points to verify, pending analysis or manual review. In **AI evaluation report**, check the actual answer and the quoted criterion before accepting a suggestion. One answer can contain both supporting evidence and a point to verify. These counts do not determine a hiring outcome.
 
-**Session trust** is a technical coverage estimate for the live interviewer and Panel review. It is the share of guided question time with both camera and entire-screen sharing reported active. Overlapping gaps count once. Missing or ambiguous timings show **Unknown**. **Session activity** lists local start and end times, durations and instantaneous events. Browser intervals use capture offsets so delayed reports arriving together do not appear artificially short.
+**Device coverage** is the percentage of guided question time with both camera and entire-screen sharing reported active. Overlapping gaps count once. Missing or ambiguous device timings leave both coverage and the session score unconfirmed. **Session activity** lists local start and end times, durations and instantaneous events. Browser intervals use capture offsets so delayed reports arriving together do not appear artificially short.
+
+**Session trust** summarizes reported session conditions for the live interviewer, Panel review and Session activity. The Admin interface starts with the whole device coverage percentage, subtracts the following points and floors the result at zero. The defaults are review heuristics. They do not measure a person's honesty and are independent of interview marks, candidate rankings and hiring decisions.
+
+| During guided questions | Deduction | Maximum per session |
+| --- | --- | --- |
+| Tab or window switch | 5 per absence until return, ignoring raw blur and duplicate warnings | 20 |
+| No face detected | 3 per sustained episode | 15 |
+| Multiple faces detected | 5 per sustained episode | 20 |
+| Face off centre | 1 per sustained episode plus 1 per complete 10 seconds after detection in that episode | 10 |
+
+Only measured intervals add time points. An absent framing check costs no points. With no framing observations the score is labelled **Partial**. The breakdown is calculated from retained events when a report opens, including for earlier interviews. Deploy Admin only for this calculation on installations already receiving the framing events.
 
 The optional framing check is selected by default on the AI question invitation. Candidates can turn it off before joining or stop it during questions. The tab remembers the choice for that interview. The existing on-device detector samples about every two seconds. Four consecutive readings trigger a status change for no face, multiple faces or a single face centred outside the middle half of the preview on either axis. Two centred readings clear an episode. Durations start when the detector reports the change. Lighting, background photos, occlusion and camera angle can affect detection. This check sends no images, coordinates or landmarks. It cannot establish gaze, head orientation or outside assistance. Framing and focus reports are for panel clarification only and do not affect device coverage or interview marks.
 

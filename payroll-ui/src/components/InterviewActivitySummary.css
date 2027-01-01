@@ -9,14 +9,32 @@
 .iv-activity-title,.iv-activity-notice,.iv-activity-counts span {
   display:flex; align-items:center; justify-content:space-between; gap:4px 8px; flex-wrap:wrap;
 }
+.iv-activity-title { width:100%; font-variant-numeric:tabular-nums; }
 .iv-activity-title strong { display:block; color:#133c63; font-size:14px; }
-.iv-activity-title > b { color:#075ca4; font-size:21px; }
+.iv-trust-score { display:flex; gap:3px 7px; align-items:center; flex-wrap:wrap-reverse; justify-content:flex-end; margin-left:auto; }
+.iv-trust-score > b { color:#075ca4; font-size:22px; line-height:1.15; white-space:nowrap; }
+.iv-trust-score > b small { display:inline; font-size:12px; font-weight:600; color:#43617e; }
+.iv-trust-score > span { color:#75501c; font-size:12px; }
+.iv-activity-counts em { display:inline-block; margin-left:5px; font-size:11px; font-style:normal; color:#904208; }
+.iv-trust-details summary { cursor:pointer; font-weight:650; color:#135893; }
+.iv-trust-details[open] summary { margin-bottom:6px; }
+.iv-trust-breakdown { display:grid; min-width:0; gap:5px; padding:9px 12px; color:#385779; font-variant-numeric:tabular-nums;
+  border:1px solid #cfe4f6; border-radius:12px; background:#ffffffde; }
+.iv-trust-line { display:grid; grid-template-columns:minmax(0,1fr) auto; gap:2px 12px; align-items:center;
+  border-bottom:1px solid #dfecf8; padding:2px 0 6px; color:#133c63; font-weight:600; }
+.iv-trust-line small { display:block; color:#4b6580; font-size:12px; font-weight:400; }
+.iv-trust-line > b { margin-left:auto; color:#075ca4; }
+.iv-trust-line > b[data-loss=true] { color:#904208; }
+.ire-activity .iv-trust-breakdown > span { font-size:13px; }
+.ire-activity .iv-trust-line small { display:inline-block; margin-left:10px; }
+@media (max-width:600px) {
+  .ire-activity .iv-trust-line small { display:block; margin:1px 0 0; }
+}
 .iv-activity-counts { display:grid; gap:5px; grid-template-columns:repeat(auto-fit,minmax(min(100%,132px),1fr)); }
 .iv-activity-counts span { border:1px solid #cee2f4; padding:3px 8px; border-radius:9px; background:#ffffffd6; }
 .iv-activity-counts b,.iv-activity-notice { color:#135893; font-weight:650; }
 .iv-activity-current { background:#fff5de; color:#7b4400; border-radius:8px; padding:4px 8px; }
 @container (width < 275px) {
-  .iv-activity-title { flex-wrap:nowrap; }
   .iv-activity-counts { grid-template-columns:repeat(2,minmax(0,1fr)); }
   .iv-activity-counts span { padding:3px 5px; gap:1px 4px; }
 }

@@ -38,6 +38,76 @@ test('tab plus window changes count once until return and never reduce device co
   assert.equal(result.counts.focus, 2)
   assert.equal(result.reports[0].elapsedMs, 5000)
   assert.equal(result.coverage.percent, 100)
+  assert.equal(result.trust.score, 90)
+  assert.deepEqual(Array.from(result.trust.rules, r => r.deduction), [10, null, null, null])
+})
+
+test('session trust replays a camera interruption and all three observed framing conditions', () => {
+  const result = interviewSessionActivity(view, [
+    accepted, start, event(3, 'frame-check-on', 30000),
+    event(4, 'frame-multiple', 36000), event(5, 'frame-empty', 46000),
+    event(6, 'frame-offset', 62000), event(7, 'frame-centered', 74000),
+    event(8, 'camera-off', 113000), event(9, 'frame-check-off', 113000),
+    event(10, 'camera-on', 129000), event(11, 'frame-check-on', 130000),
+    { ...command(12, 'questions-finished', 149000), source: 'configured-flow' },
+    event(13, 'frame-check-off', 149000), command(14, 'session-complete', 178000),
+  ])
+  assert.equal(result.coverage.percent, 88)
+  assert.deepEqual(Array.from(result.trust.rules, r => r.deduction), [0, 3, 5, 2])
+  assert.equal(result.trust.score, 78)
+})
+
+test('a sustained off-centre report ticks live, ignores duplicates and stops accruing at handoff', () => {
+  const rows = [accepted, start, event(3, 'frame-check-on', 11000),
+    event(4, 'frame-offset', 12000), event(5, 'frame-offset', 18000)]
+  const live = ms => interviewSessionActivity({ ...view, status: 'Live' }, rows, Date.parse(at(ms) + 'Z'))
+  assert.equal(live(21999).trust.score, 99)
+  assert.equal(live(22000).trust.score, 98)
+  assert.equal(live(30000).trust.score, 98)
+  const complete = interviewSessionActivity(view, [...rows, end, event(20, 'frame-check-off', 61000)])
+  assert.equal(complete.trust.score, 98)
+  assert.equal(complete.framing.offset, 1)
+  assert.equal(complete.trust.rules[3].extra, 1)
+})
+
+test('separate brief episodes do not pool time or infer durations from missing endpoints', () => {
+  const result = review(event(3, 'frame-offset', 11000), event(4, 'frame-centered', 17000),
+    event(5, 'frame-offset', 18000), event(6, 'frame-single', 24000),
+    event(7, 'frame-offset', 25000, { offsetMs: null }))
+  assert.equal(result.trust.rules[3].extra, 0)
+  assert.equal(result.trust.score, 97)
+})
+
+test('optional framing, device picker blur, non-candidate events and other rooms incur no deductions', () => {
+  const result = review(event(3, 'frame-unavailable', 12000), event(4, 'blur', 13000),
+    event(5, 'visibility-hidden', 13500), event(6, 'frame-empty', 14000, { interviewId: 9 }),
+    event(7, 'frame-offset', 15000, { actor: 'panel:1' }), event(8, 'frame-multiple', 16000, { source: 'other' }),
+    event(20, 'frame-offset', 31000), event(21, 'question-window', 32000), event(22, 'frame-centered', 45000))
+  assert.equal(result.trust.score, 100)
+  assert.equal(result.observed, false)
+  assert.equal(review(event(3, 'camera-off', 12000), event(4, 'question-hidden', 14500)).trust.score, null)
+  assert.equal(review(event(3, 'connection-lost', 12000)).trust.score, null)
+})
+
+test('deductions cap per signal, and cannot take a session below zero', () => {
+  const rows = [accepted, start]
+  const add = (kind, time) => rows.push(event(rows.length + 1, kind, time))
+  for (let n = 0; n < 6; n++) {
+    const t = 12000 + n * 40000
+    add('question-window', t)
+    add('focus', t + 1000)
+    add('frame-empty', t + 12000)
+    add('frame-multiple', t + 20000)
+    add('frame-offset', t + 28000)
+    add('frame-centered', t + 39000)
+  }
+  const close = time => command(99, 'session-complete', time)
+  const result = interviewSessionActivity(view, [...rows, close(260000)])
+  assert.deepEqual(Array.from(result.trust.rules, r => r.deduction), [20, 15, 20, 10])
+  assert.equal(result.trust.score, 35)
+  add('camera-off', 260000)
+  add('camera-on', 830000)
+  assert.equal(interviewSessionActivity(view, [...rows, close(840000)]).trust.score, 0)
 })
 
 test('optional frame reports remain separate and have no effect on device coverage', () => {
