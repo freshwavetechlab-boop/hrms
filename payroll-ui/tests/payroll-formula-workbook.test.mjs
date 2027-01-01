@@ -13,6 +13,19 @@ const { buildPayrollFormulaWorkbook, translatePayrollExcelFormula, excelCurrency
 const { buildXlsxBlob } = load('xlsx')
 const fixture = JSON.parse(readFileSync(new URL('./fixtures/payroll-formula-workbook.json', import.meta.url), 'utf8'))
 
+test('monthly and earned Excel formulas follow the engine precision and prorate unrounded input', () => {
+  const rows = structuredClone(fixture.slice(0, 2))
+  for (const [index, { calculation }] of rows.entries()) {
+    calculation.lines.push({ code: 'EXTRA', category: 'Earning', componentId: 'extra', source: 'Formula', calculationType: 'Formula',
+      formula: '100.5', monthly: 101, earned: 50, raw: 100.5, proRata: true, templateRoundingDigits: index * 2 })
+  }
+  const [sheet] = buildPayrollFormulaWorkbook('Synthetic', '2026-11', rows)
+  const col = sheet.rows[0].findIndex(cell => cell.value === 'EXTRA input / raw')
+  assert.match(sheet.rows[1][col + 1].formula, /ROUND\([A-Z]+2,0\)/)
+  assert.match(sheet.rows[1][col + 2].formula, /ROUND\(MAX\(0,[A-Z]+2\)\*H2\/F2,0\)/)
+  assert.match(sheet.rows[2][col + 2].formula, /ROUND\(MAX\(0,[A-Z]+3\)\*H3\/F3,2\)/)
+})
+
 test('Excel uses each native category wage and employee type with editable payroll days', () => {
   const rows = structuredClone(fixture.slice(0, 2))
   for (const [part, { calculation }] of rows.entries()) {

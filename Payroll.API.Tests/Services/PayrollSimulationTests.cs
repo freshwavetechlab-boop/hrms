@@ -15,6 +15,54 @@ public class PayrollSimulationTests
     };
 
     [Theory]
+    [InlineData("TemplateRupee", "64.50", 65)]
+    [InlineData("TemplateRupee", "65.40", 65)]
+    [InlineData("TemplateRupee", "65.499", 65)]
+    [InlineData("TemplateRupee", "65.50", 66)]
+    [InlineData("TemplateRupee", "65.90", 66)]
+    [InlineData("TemplatePaise", "65.405", 65.41)]
+    [InlineData("", "65.405", 65.40)]
+    public void TemplateAndAdvisorRoundTheSameWay(string mode, string amount, decimal expected)
+    {
+        var request = Request(Wage(amount));
+        request.PresentDays = request.PayableDays = 30;
+        request.Snapshot!.Lines[0] = new("1", RoundingMode: mode);
+        var result = PayRunRepository.SimulateTemplate(request);
+        Assert.True(result.Complete, string.Join(" | ", result.Issues.Select(i => i.Message)));
+        Assert.Equal(expected, result.Net);
+        Assert.Equal(expected, Assert.Single(PayRunRepository.PreviewAdvisorTemplate(request.Snapshot, 30, 30)).Earned);
+    }
+
+    [Fact]
+    public void RoundingUsesUnroundedProrationThenExposesPostedAmountToDependents()
+    {
+        var request = Request(Wage("100.50"), Deduction("WAGES_EARNED * 50%"));
+        request.PresentDays = request.PayableDays = 15;
+        request.Snapshot!.Lines[0] = new("1", RoundingMode: "TemplateRupee");
+        request.Snapshot.Lines[1] = new("2", RoundingMode: "TemplateRupee");
+        var result = PayRunRepository.SimulateTemplate(request);
+        Assert.True(result.Complete);
+        Assert.Equal(101m, result.Lines.Single(l => l.Code == "WAGES").Monthly);
+        Assert.Equal(50m, result.Gross);
+        Assert.Equal(25m, result.Net);
+    }
+
+    [Fact]
+    public void SplitLocationDoesNotRoundUpTheSameHalfRupeeTwice()
+    {
+        var request = Request(Wage("65"));
+        request.PayPeriod = "2026-11";
+        request.PresentDays = request.PayableDays = 30;
+        request.Snapshot!.Lines[0] = new("1", RoundingMode: "TemplateRupee");
+        request.LocationInputs = [new(1, 15, 15), new(2, 15, 15)];
+        var sites = new[] { 1, 2 }.ToDictionary(id => id, id => new WorkLocation { Id = id, ClientId = 11, Name = $"Site {id}" });
+        var result = PayRunRepository.SimulateManagedTemplate(request, new() { ClientId = 11 }, sites);
+        Assert.True(result.Complete, string.Join(" | ", result.Issues.Select(i => i.Message)));
+        Assert.Equal(65m, result.Net);
+        Assert.Equal(new decimal[] { 33, 32 }, Assert.Single(result.Lines).LocationParts!.Select(p => p.Earned));
+    }
+
+    [Theory]
     [InlineData(false, false, 15000, 20000)]
     [InlineData(false, true, 15000, 20975)]
     [InlineData(true, false, 15000, 20000)]

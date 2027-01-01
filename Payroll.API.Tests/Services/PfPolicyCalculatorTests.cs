@@ -202,6 +202,22 @@ public class PfPolicyCalculatorTests
         Assert.Equal(basic * (decimal)paid / 30, pf.GetProperty("pfPolicy").GetProperty("EpfWages").GetDecimal());
     }
 
+    [Theory]
+    [InlineData("TemplateRupee", 3195, 3461)]
+    [InlineData("TemplatePaise", 3194.88, 3461.12)]
+    public void GlobalPfRoundsOnceInPayrollAndRevisionAndKeepsSnapshotInSync(string mode, decimal employee, decimal employer)
+    {
+        var run = Build(30, null, globalCeilings: [new("g2", 2, Start, 25000)], basic: 26624,
+            checkRevision: true, pfCappingEnabled: false, roundingMode: mode);
+        using var json = JsonDocument.Parse(run.DetailsJson);
+        foreach (var (code, expected) in new[] { ("PF", employee), ("EPF_ER", employer) })
+        {
+            var line = json.RootElement.EnumerateArray().Single(l => l.GetProperty("Id").GetString() == code);
+            Assert.Equal(expected, line.GetProperty("amount").GetDecimal());
+            Assert.Equal(expected, line.GetProperty("pfPolicy").GetProperty("Contribution").GetDecimal());
+        }
+    }
+
     [Fact]
     public void GlobalCeilingOnlyChangeUsesMonthlyDutyForUncappedPayrollAndRevision()
     {
@@ -477,7 +493,7 @@ public class PfPolicyCalculatorTests
     private static PayRunEmployee Build(decimal paid, PfPolicyPeriod? period, bool removePf = false, bool reclassifyPf = false,
         IReadOnlyList<PfWageCeilingVersion>? globalCeilings = null, string personalJson = "{}", int basic = 15414, bool checkRevision = false,
         string employeeFormula = "BASIC * 12%", string employerFormula = "BASIC * 13%", bool? pfCappingEnabled = null,
-        Dictionary<int, PayRunRepository.SalaryComponentPreview>? previews = null, int divisor = 30)
+        Dictionary<int, PayRunRepository.SalaryComponentPreview>? previews = null, int divisor = 30, string roundingMode = "")
     {
         var repo = typeof(PayRunRepository); var sourceType = repo.GetNestedType("PayRunSourceEmployee", BindingFlags.NonPublic)!;
         var source = Activator.CreateInstance(sourceType)!;
@@ -485,7 +501,7 @@ public class PfPolicyCalculatorTests
         Set("Id", 1); Set("ClientId", 11); Set("EmployeeCode", "TEST1"); Set("FirstName", "Test"); Set("SalaryStructureId", "1"); Set("AnnualCtc", 214380m); Set("PersonalJson", personalJson);
         if (period is not null) Set("PfPolicyPeriod", period);
         object Component(string id, string code, string category, string type, bool proRata, int priority) => new { id, code, name = code, category, componentRole = category == "Benefit" ? "Employer Contribution" : category == "Deduction" ? "Statutory Deduction" : "Regular Earning", statutoryType = type, proRata, priority, active = true, calculationType = "Formula", formula = "0" };
-        object Line(string id, string formula, string proRataOverride = "") => new { componentId = id, calculationType = "Formula", formula, proRataOverride };
+        object Line(string id, string formula, string proRataOverride = "") => new { componentId = id, calculationType = "Formula", formula, proRataOverride, roundingMode };
         var components = new[] { Component("101", "BASIC", "Earning", "None", true, 10), Component("109", "PF", reclassifyPf ? "Benefit" : "Deduction", "PF Employee", true, 110), Component("110", "ESIC", "Deduction", "ESI Employee", false, 120), Component("201", "EPF_ER", "Benefit", "PF Employer", true, 210), Component("202", "EPS", "Benefit", "EPS", true, 220) };
         string PfFormula(string formula) => checkRevision ? $"IF(SKILL_IS_FIXED, 0, {formula})" : formula;
         var lines = new List<object> { Line("101", basic.ToString(System.Globalization.CultureInfo.InvariantCulture)), Line("110", "BASIC * PAYABLE_DAYS / PAYROLL_DAYS * 0.75%"), Line("201", PfFormula(employerFormula)), Line("202", "BASIC * PAYABLE_DAYS / PAYROLL_DAYS * 3.25%") };

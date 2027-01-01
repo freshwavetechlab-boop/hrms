@@ -81,7 +81,25 @@ export class InterviewSessionClient {
       headers: { 'X-Interview-Token': this.token, 'Content-Type': audio.type.split(';')[0] }, body: audio, signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(100000)]) : AbortSignal.timeout(100000) })
     const data = await response.json().catch(() => ({}))
     if (!response.ok) throw new InterviewSessionError(data.error || 'Voice parsing failed. No answer was submitted.', response.status)
-    return data as { text: string; draft: boolean }
+    return data as { text: string; draft: boolean; audioReceipt?: string }
+  }
+  async submitVoiceAnswer(text: string, questionId: number, clips: InterviewVoiceClip[], eventKey: string) {
+    if (this.token === undefined) throw new Error('Only the candidate can submit a spoken answer.')
+    const form = new FormData()
+    form.set('eventKey', eventKey)
+    form.set('text', text)
+    clips.forEach(({ audio, receipt }, index) => {
+      form.append('clip', audio, 'voice')
+      form.set('receipt' + index, receipt)
+    })
+    const response = await fetch(apiUrl(`${this.root}/speech/answer/${questionId}`), {
+      method: 'POST', credentials: 'omit', headers: { 'X-Interview-Token': this.token },
+      body: form, signal: AbortSignal.timeout(60000),
+    })
+    const result = await response.json().catch(() => null)
+    if (!response.ok || result?.kind !== 'answer' || result.questionEventId !== questionId)
+      throw new InterviewSessionError(result?.error || 'Could not confirm your voice answer. Check your connection and retry.', response.status)
+    return result as InternalInterviewEvent
   }
   async clarify(eventId: number, signal: AbortSignal) {
     if (this.token === undefined) throw new Error('Candidate authorization is required.')
@@ -102,4 +120,5 @@ export class InterviewSessionClient {
     return this.request<InternalInterviewEvent>('/events', { eventKey, kind, text, questionEventId, offsetMs }, kind === 'page-exit' || kind === 'visibility-hidden' || kind === 'question-hidden' || kind === 'question-window' || kind === 'blur')
   }
 }
-export type InterviewRecording = { id: string; interviewId: number; status: string; contentType: string; sizeBytes: number; startedAtUtc: string; endedAtUtc?: string }
+export type InterviewVoiceClip = { audio: Blob; receipt: string }
+export type InterviewRecording = { id: string; interviewId: number; status: string; contentType: string; sizeBytes: number; startedAtUtc: string; endedAtUtc?: string; answerEventId?: number | null; clipIndex?: number | null }

@@ -1,0 +1,36 @@
+.ira-log {
+  max-height:23dvh; overflow:auto; color:#1a3856; background:#f6fbff; border-radius:12px;
+  padding:8px 11px; font:13px/1.4 "Segoe UI",sans-serif; scrollbar-width:thin; overscroll-behavior:contain;
+}
+.ira-key { display:flex; align-items:baseline; gap:4px 14px; justify-content:space-between; flex-wrap:wrap; }
+.ira-key > span { color:#265982; font-size:12px; }
+.ira-key b { color:#005695; font-variant-numeric:tabular-nums; }
+.ira-log p { color:#506782; font-size:12px; margin:4px 0 7px; }
+.ira-log [data-tone],.ira-now { --ira-color:#4279a8; }
+.ira-log [data-tone=signal],.ira-now[data-tone=signal] { --ira-color:#a05f00; }
+.ira-log [data-tone=warning],.ira-now[data-tone=warning] { --ira-color:#ac4700; }
+.ira-log [data-tone=closed],.ira-now[data-tone=closed] { --ira-color:#a51e3f; }
+.ira-track { position:relative; height:5px; background:#dce9f4; border-radius:5px; margin:8px 2px; }
+.ira-track span { display:block; height:100%; border-radius:inherit; background:#63bdfd; }
+.ira-track i { position:absolute; top:50%; transform:translate(-50%,-50%); width:3px; height:9px; background:var(--ira-color); border-radius:4px; }
+.ira-track i:not([data-tone=activity]) { width:5px; height:11px; z-index:1; }
+.ira-rows { display:grid; gap:4px; }
+.ira-log .ira-rows button {
+  display:grid; grid-template-columns:auto minmax(0,1fr) auto; gap:8px; align-items:center;
+  border:1px solid #d6e6f5; border-left:3px solid var(--ira-color); border-radius:8px; text-align:left;
+  padding:6px 9px; background:#fff; color:#163856; min-height:34px; font:500 13px/1.35 "Segoe UI",sans-serif;
+}
+.ira-log .ira-rows button[aria-current=true] { background:#e0f3ff; box-shadow:inset 0 0 0 1px #61acf2; }
+.ira-log .ira-rows button:disabled { opacity:1; background:#edf2f7; color:#4a5a70; }
+.ira-rows time { font-variant-numeric:tabular-nums; font-weight:650; color:#0762ac; }
+.ira-rows button:disabled time { max-width:57px; color:inherit; font-size:11px; }
+.ira-rows strong { display:inline-block; color:var(--ira-color); margin-inline-start:8px; }
+.ira-rows b { color:var(--ira-color); white-space:nowrap; font-size:12px; }
+.ira-now {
+  pointer-events:none; position:absolute; z-index:3; inset:10px 10px auto auto; max-width:min(92%,470px);
+  display:flex; align-items:center; flex-wrap:wrap; gap:3px 9px; padding:6px 10px;
+  border-radius:11px; background:#0b203bea; color:#fff; font:13px/1.4 "Segoe UI",sans-serif;
+  box-shadow:0 2px 12px #07172938; border:1px solid #ffffff38;
+}
+.ira-now span,.ira-now b { color:#ffdd8d; }
+.ira-now[data-tone=closed] span { color:#ffbdca; }

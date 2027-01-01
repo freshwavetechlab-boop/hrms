@@ -42,7 +42,9 @@ public sealed partial class InternalInterviewRepository(IConfiguration configura
             ("recruitment_internal_interview_sessions", "ScheduledEndUtc", "DATETIME(6) NULL"),
             ("recruitment_internal_interview_sessions", "MediaState", "VARCHAR(24) NOT NULL DEFAULT 'None'"),
             ("recruitment_internal_interview_sessions", "MediaError", "VARCHAR(600) NOT NULL DEFAULT ''"),
-            ("recruitment_internal_interview_recordings", "EgressId", "VARCHAR(100) NOT NULL DEFAULT ''") })
+            ("recruitment_internal_interview_recordings", "EgressId", "VARCHAR(100) NOT NULL DEFAULT ''"),
+            ("recruitment_internal_interview_recordings", "AnswerEventId", "BIGINT NULL"),
+            ("recruitment_internal_interview_recordings", "ClipIndex", "INT NULL") })
             if (!await db.ExecuteScalarAsync<bool>("SELECT COUNT(*) FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME=@Table AND COLUMN_NAME=@Column", new { Table = column.Item1, Column = column.Item2 }))
                 await db.ExecuteAsync($"ALTER TABLE `{column.Item1}` ADD COLUMN `{column.Item2}` {column.Item3}");
     }
@@ -408,7 +410,23 @@ public sealed partial class InternalInterviewRepository(IConfiguration configura
         return events;
     }
 
-    public async Task<InternalInterviewEvent> AddEventAsync(InterviewAccess access, InterviewEventInput input)
+    public Task<InternalInterviewEvent> AddEventAsync(InterviewAccess access, InterviewEventInput input)
+        => AddEventCoreAsync(access, input, [], CancellationToken.None);
+
+    internal async Task<InternalInterviewEvent> AddVoiceAnswerAsync(InterviewAccess access, InterviewEventInput input,
+        IReadOnlyList<InterviewVoiceClip> clips, CancellationToken ct)
+    {
+        Require(input.Kind == "answer" && clips.Count is > 0 and <= InternalInterviewLinks.MaxAnswerClips
+            && clips.Sum(c => c.Audio.LongLength) <= InternalInterviewSpeechService.MaxAudioBytes, "Invalid voice answer.");
+        try { return await AddEventCoreAsync(access, input, clips, ct); }
+        catch (MySqlException error) when (error.Number == 1054)
+        { throw new InternalInterviewException(503, "Ask the administrator to apply the interview answer audio migration, or submit text only."); }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        { throw new InternalInterviewException(503, "Voice storage is unavailable. Retry or submit text only."); }
+    }
+
+    private async Task<InternalInterviewEvent> AddEventCoreAsync(InterviewAccess access, InterviewEventInput input,
+        IReadOnlyList<InterviewVoiceClip> clips, CancellationToken ct)
     {
         await using var db = Db(); await db.OpenAsync(); await using var tx = await db.BeginTransactionAsync();
         var session = await LockedAsync(db, tx, access.Context.InterviewId);
@@ -416,11 +434,19 @@ public sealed partial class InternalInterviewRepository(IConfiguration configura
         var context = await ContextAsync(db, session.InterviewId, tx);
         var currentAccess = new InterviewAccess(context, session, access.User);
         ValidateClientEvent(currentAccess, input, Now);
+        if (clips.Count > 0) Require(InternalInterviewLinks.CanSaveVoice(currentAccess),
+            "Audio submission requires an active AI turn and recording and transcription consent.", 403);
         var existing = await db.QuerySingleOrDefaultAsync<InternalInterviewEvent>("SELECT * FROM recruitment_internal_interview_events WHERE InterviewId=@Id AND EventKey=@Key", new { Id = session.InterviewId, Key = input.EventKey }, tx);
         if (existing is not null)
         {
             Require(existing.Actor == access.Actor && existing.Kind == input.Kind && existing.Text == input.Text && existing.QuestionEventId == input.QuestionEventId,
                 "The event key was already used for a different event.", 409);
+            if (clips.Count > 0)
+            {
+                var ids = await db.QueryAsync<string>("SELECT Id FROM recruitment_internal_interview_recordings WHERE InterviewId=@InterviewId AND AnswerEventId=@Id ORDER BY ClipIndex",
+                    new { existing.InterviewId, existing.Id }, tx);
+                Require(ids.SequenceEqual(clips.Select(c => c.Id)), "The saved answer has different audio.", 409);
+            }
             await tx.CommitAsync(); return existing;
         }
         if (input.Kind == "answer")
@@ -429,11 +455,20 @@ public sealed partial class InternalInterviewRepository(IConfiguration configura
             var question = await db.QuerySingleOrDefaultAsync<InternalInterviewEvent>("SELECT * FROM recruitment_internal_interview_events WHERE InterviewId=@Id AND Kind='question' ORDER BY Id DESC LIMIT 1", new { Id = session.InterviewId }, tx);
             Require(question != null && question.Id == input.QuestionEventId, "Only the current question may receive an answer.", 409);
             var questionId = question!.Id;
-            if (ChoiceQuestion(session.Questions, question) is { } mcq) ValidateSelection(mcq, input.Text);
+            if (ChoiceQuestion(session.Questions, question) is { } mcq)
+            {
+                Require(clips.Count == 0, "Multiple-choice answers cannot contain audio.");
+                ValidateSelection(mcq, input.Text);
+            }
             Require(!await db.ExecuteScalarAsync<bool>("SELECT COUNT(*) FROM recruitment_internal_interview_events WHERE InterviewId=@Id AND Kind='answer' AND QuestionEventId=@Question", new { Id = session.InterviewId, Question = questionId }, tx),
                 "An answer is already saved for this question. Wait for the next question.", 409);
             var askedAt = question.CreatedAtUtc;
             var voiceAt = await db.ExecuteScalarAsync<DateTime?>("SELECT MIN(CreatedAtUtc) FROM recruitment_internal_interview_events WHERE InterviewId=@Id AND Kind='voice-parsing' AND QuestionEventId=@Question", new { Id = session.InterviewId, Question = questionId }, tx);
+            if (clips.Count > 0)
+                Require(voiceAt.HasValue && !await db.ExecuteScalarAsync<bool>("""
+                    SELECT EXISTS(SELECT 1 FROM recruitment_internal_interview_events WHERE InterviewId=@InterviewId AND Id>@questionId
+                        AND (Kind IN ('session-human','session-ai','questions-finished') OR (Kind='answer-timeout' AND QuestionEventId=@questionId)))
+                    """, new { session.InterviewId, questionId }, tx), "This voice question is no longer open.", 409);
             Require(Now <= AnswerDeadline(askedAt, AnswerWindow(session), voiceAt), "The answer window has ended. Ask the panel to allow another question.", 409);
         }
         if (input.Kind == "question")
@@ -453,6 +488,7 @@ public sealed partial class InternalInterviewRepository(IConfiguration configura
         if (access.IsCandidate && input.Kind is ("question-hidden" or "question-window"))
             eventId = await CheckSwitchLimitAsync(db, tx, session, eventId, input.Kind);
         var result = await db.QuerySingleAsync<InternalInterviewEvent>("SELECT * FROM recruitment_internal_interview_events WHERE Id=@Id", new { Id = eventId }, tx);
+        if (clips.Count > 0) await SaveAnswerClipsAsync(db, tx, session, eventId, clips, ct);
         await tx.CommitAsync(); return result;
     }
 

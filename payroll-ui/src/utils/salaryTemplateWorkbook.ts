@@ -1,5 +1,6 @@
 import type { Component, Structure } from '../types/payroll'
 import { calculateSalaryDetails } from './salary'
+import { templateMoneyDigits } from './salaryTemplateInput'
 import { roundPayroll } from './payrollFormula'
 import { salaryTemplateClientIds } from './salaryTemplateContext'
 import { excelColumnLetter, payslipTemplateMarker, type PayslipColumn } from './excelPayslipImport'
@@ -71,6 +72,8 @@ export function buildSalaryTemplateWorkbook(template: Structure, components: Com
     if (lines.some(line => /\bPRESENT_DAYS\b/i.test(line.source || ''))) required.push(present)
     for (const [position, item] of lines.entries()) {
       const { component, line, source = '', calculationType = '', proRata } = item
+      const digits = templateMoneyDigits(line, component)
+      const posted = (value: string) => digits == null ? value : `MAX(0,${excelCurrencyRound(value, digits)})`
       const column = 8 + position * 2, monthly = `${excelColumnLetter(column)}${n}`, earned = `${excelColumnLetter(column + 1)}${n}`
       Object.assign(tokens, { EARNINGS_BEFORE_THIS: sum(monthlyEarnings), MONTHLY_EARNINGS_BEFORE_THIS: sum(monthlyEarnings), FIXED_EARNINGS: sum(fixedEarnings), FIXED_EARNINGS_BEFORE_THIS: sum(fixedEarnings), GROSS_EARNED: sum(earnedEarnings), EARNED_EARNINGS_BEFORE_THIS: sum(earnedEarnings) })
       try {
@@ -78,9 +81,9 @@ export function buildSalaryTemplateWorkbook(template: Structure, components: Com
         else if (calculationType === 'Slab Based') row[column] = formula(slabFormula(source, tokens.GROSS_EARNED))
         else if (calculationType === 'Residual / Balancing' && !/SUM/i.test(source)) row[column] = formula(`MAX(0,${translatePayrollExcelFormula(line.baseComponent || component.baseComponent || 'MONTHLY_CTC', tokens)}-${tokens.EARNINGS_BEFORE_THIS})`)
         else row[column] = formula(translatePayrollExcelFormula(source, tokens))
-        row[column + 1] = formula(calculationType === 'Daily Rate' ? `${monthly}*${payable}` : proRata ? `${monthly}/${days}*${payable}` : monthly)
+        row[column + 1] = formula(posted(calculationType === 'Daily Rate' ? `${monthly}*${payable}` : proRata ? `${monthly}/${days}*${payable}` : monthly))
       } catch (error) { throw Error(`${component.code}: ${error instanceof Error ? error.message : 'This saved rule cannot be represented in Excel.'}`) }
-      const monthlyValue = calculationType === 'Daily Rate' ? `${monthly}*${days}` : monthly
+      const monthlyValue = posted(calculationType === 'Daily Rate' ? `${monthly}*${days}` : monthly)
       if (['Earning', 'Reimbursement'].includes(component.category) && component.componentRole !== 'Information') { monthlyEarnings.push(monthlyValue); earnedEarnings.push(earned); if (component.payType === 'Fixed Pay') fixedEarnings.push(monthlyValue) }
       else if (component.category === 'Deduction') deductions.push(earned)
       else if (component.category === 'Benefit') benefits.push(earned)

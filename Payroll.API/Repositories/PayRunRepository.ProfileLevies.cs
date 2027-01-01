@@ -74,7 +74,7 @@ public partial class PayRunRepository
             var slab = NormalizeCalculationType(component.CalculationType) == "Slab Based";
             var raw = slab ? SlabValue(formula, earnedGross)
                 : EvaluateComponentFormula(component, formula, target, divisor, present ?? 0, payable, values);
-            var amount = Math.Max(0, decimal.Round(raw, gross.Precision));
+            var amount = Math.Max(0, PostAmount(raw, salary[index].Precision, gross));
             salary[index] = salary[index] with { Component = component, Monthly = amount, EarnedOverride = amount };
             SetLine(salary[index]);
 
@@ -86,7 +86,8 @@ public partial class PayRunRepository
             if (slab) detail.Inputs["GROSS_EARNED"] = earnedGross;
             trace[at] = detail with
             {
-                Source = trace[at].Source,
+                Source = trace[at].Source, Rounding = RoundingDescription(salary[index].Precision),
+                TemplateRoundingDigits = TemplateDigits(salary[index].Precision),
                 Substituted = slab ? $"Monthly slab on earned gross {earnedGross}" : detail.Substituted,
                 NamedOperands = trace[at].NamedOperands, UnroundedEarned = raw
             };

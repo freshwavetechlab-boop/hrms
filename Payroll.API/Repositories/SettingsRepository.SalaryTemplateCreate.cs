@@ -18,6 +18,9 @@ public partial class SettingsRepository
                 NumberStyles.Number, CultureInfo.InvariantCulture, out var annualCtc) || annualCtc is < 0 or > 1000000000m)
             throw new InvalidOperationException("Select a client, name the template and add up to 100 valid component lines.");
 
+        if (request.Lines.All(line => line is not null && string.IsNullOrWhiteSpace(line.RoundingMode)))
+            foreach (var line in request.Lines) line.RoundingMode = "TemplateRupee";
+        ValidateTemplateRounding(request.Lines);
         await using var db = Connection(); await db.OpenAsync();
         await using var tx = await db.BeginTransactionAsync(IsolationLevel.Serializable);
         if (await db.ExecuteScalarAsync<int?>("SELECT Id FROM clients WHERE Id=@clientId AND IsActive=TRUE FOR UPDATE", new { clientId }, tx) is null)
@@ -59,6 +62,13 @@ public partial class SettingsRepository
         if (!JsonNode.DeepEquals(before, stored)) throw new InvalidOperationException("Another setup record changed. The template save was rolled back.");
         await tx.CommitAsync();
         return result;
+    }
+
+    internal static void ValidateTemplateRounding(List<SalaryTemplateCreateLine> lines)
+    {
+        if (lines.Any(line => line?.RoundingMode is "TemplateRupee" or "TemplatePaise")
+            && lines.Any(line => line?.RoundingMode != lines[0]?.RoundingMode))
+            throw new InvalidOperationException("Select one rounding setting for the entire salary template.");
     }
 
     private static void ValidateNewTemplateLines(List<SalaryTemplateCreateLine> lines, JsonArray masters, IReadOnlySet<string>? locationDailyPlaceholders = null,

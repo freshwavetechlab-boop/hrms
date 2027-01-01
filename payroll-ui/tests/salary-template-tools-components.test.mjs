@@ -129,14 +129,18 @@ test('an in-flight extraction cannot produce a draft after the source context ch
 
 test('formula download preserves chosen month/divisor and filters other clients and locations without changing saved rules', () => {
   const component = { id: 1, code: 'BASIC', name: 'Basic', category: 'Earning', active: true, componentRole: 'Regular Earning', calculationType: 'Fixed Amount', value: '', formula: '', baseComponent: '', proRata: true, priority: '1', payType: 'Fixed Pay' }
-  const template = { id: 7, clientId: '42', name: 'Site A rules', active: true, annualCtc: '', lines: [{ componentId: '1', value: '' }], excelSource: { workLocationLabel: 'Site A', payrollDays: 26 } }
+  const template = { id: 7, clientId: '42', name: 'Site A rules', active: true, annualCtc: '', lines: [{ componentId: '1', value: '', roundingMode: 'TemplateRupee' }], excelSource: { workLocationLabel: 'Site A', payrollDays: 26 } }
   const data = { clientId: 42, clientName: 'Synthetic client', components: [component], templates: [template, { ...template, id: 8, clientId: '99' }, { ...template, id: 9, excelSource: { workLocationLabel: 'Site B', payrollDays: 30 } }], locations: [], preferredTemplateId: '7', onClose() {} }
   const before = JSON.stringify(data), downloads = []
-  const host = mount('SalaryTemplateExcelDownload', data, { '../utils/xlsx': { downloadXlsx: (...args) => downloads.push(args) } })
+  const host = mount('SalaryTemplateExcelDownload', data, {
+    '../services/pfPolicyService': { getPfWageCeilings: () => assert.fail('This template has no PF ceiling token') },
+    '../utils/xlsx': { downloadXlsx: (...args) => downloads.push(args) },
+  })
   assert.deepEqual(host.get('Download saved salary template').props.options.map(c => c.value), ['7'])
   host.get('Download template pay month').props.onChange({ target: { value: '2026-08' } }); host.render()
   host.button('Download Excel with formulas').props.onClick(); host.render()
   assert.match(downloads[0][0], /2026-08-formulas.xlsx$/)
+  assert.match(downloads[0][1][0].rows[5][9].formula, /ROUND\(I6\/C6\*E6,0\)/)
   assert.equal(host.get('Download template pay month').props.value, '2026-08')
   assert.equal(host.get('Download template payroll divisor').props.value, 26)
   assert.equal(JSON.stringify(data), before)

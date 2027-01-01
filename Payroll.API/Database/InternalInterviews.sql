@@ -59,6 +59,8 @@ CREATE TABLE IF NOT EXISTS recruitment_internal_interview_events (
 CREATE TABLE IF NOT EXISTS recruitment_internal_interview_recordings (
     Id CHAR(32) NOT NULL PRIMARY KEY,
     InterviewId BIGINT NOT NULL,
+    AnswerEventId BIGINT NULL,
+    ClipIndex INT NULL,
     Status VARCHAR(24) NOT NULL,
     StorageKey VARCHAR(512) NOT NULL,
     ContentType VARCHAR(64) NOT NULL,

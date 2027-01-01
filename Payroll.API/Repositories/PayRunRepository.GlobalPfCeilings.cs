@@ -193,7 +193,7 @@ public partial class PayRunRepository
             if (parsed is not { } rule || (wageBase is not null && rule.WageBase != wageBase))
                 throw new InvalidOperationException($"{component.Code}: template {structure.Id} needs a supported wage-times-rate formula and a shared PF wage base for PF calculation.");
             wageBase = rule.WageBase;
-            mappings.Add((component, rule.Rate, rule.Digits, rule.Cap));
+            mappings.Add((component, rule.Rate, rule.Digits ?? TemplateDigits(MoneyPrecision(line, component)), rule.Cap));
         }
         if (wageBase is null) return [];
         if (mappings.Count(mapping => mapping.Component.StatutoryType == "PF Employee") > 1)

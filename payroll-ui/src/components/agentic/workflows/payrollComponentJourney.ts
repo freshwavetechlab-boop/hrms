@@ -5,6 +5,7 @@ import type { Component, Setup, Structure, StructureLine } from '../../../types/
 import type { PayrollValue } from '../../../services/payrollCalculationService'
 import { component0, structure0 } from '../../../data/payrollDefaults'
 import { calculationKind, displayFormula, employeeStatutoryTypes, employerStatutoryTypes, validateSalaryComponent } from '../../../utils/salaryComponentConfig'
+import { prepareTemplateDraft, templateRounding, withTemplateRounding } from '../../../utils/salaryTemplateInput'
 import { preferredSalaryTemplate, scopeSalaryTemplates, templateForClient } from '../../../utils/salaryTemplateContext'
 import { salaryTemplateReadiness } from '../../../utils/salaryTemplateReadiness'
 import { nonNegativeSalaryAmount, validateSalaryTemplateFormula } from '../../../utils/salaryTemplateFormulaValidation'
@@ -86,6 +87,8 @@ export async function runPayrollComponentJourney(ctx: Ctx): Promise<InlineWorkfl
   const selectedId = preferred?.id ?? (templates.length ? await choice(ctx, 'Which client template should these component rules be added to?', [...templates.map(row => ({ value: row.id, label: row.name })), { value: 0, label: 'Create a client salary template' }]) : 0)
   const original = templates.find(row => row.id === selectedId)
   let draft: Structure = original ? { ...templateForClient(original, ctx.clientId)!, lines: original.lines.map(line => ({ ...line })) } : { ...structure0, clientId: String(ctx.clientId), lines: [] }
+  draft = prepareTemplateDraft(draft)
+  const rounding = templateRounding(draft)
   if (draft.lines.some(line => !source.salaryComponents.some(row => String(row.id) === line.componentId))) return pending('This template contains a missing component master. Review that saved component before changing the client rules; no line was removed automatically.')
   let expected: Structure | undefined = draft.id ? original : undefined
   if (!draft.id) draft.name = await ask<string>(ctx, { kind: 'text', title: 'What should the client template for these components be called?', initialValue: original ? `${original.name} · client copy` : 'Main salary template', maxLength: 160 })
@@ -101,6 +104,7 @@ export async function runPayrollComponentJourney(ctx: Ctx): Promise<InlineWorkfl
   }
   const validate = async () => {
     if (!draft.lines.length) { ctx.say('Select at least one component before saving a client template.', 'info'); return false }
+    if (rounding) draft = withTemplateRounding(draft, rounding === 'TemplateRupee')
     const readiness = salaryTemplateReadiness(draft, source.salaryComponents)
     if (readiness.status !== 'Configured') { ctx.say(readiness.reason, 'error'); return false }
     const values = await catalogue(); if (!values?.length) return false

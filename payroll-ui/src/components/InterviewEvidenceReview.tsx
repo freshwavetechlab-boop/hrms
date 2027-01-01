@@ -1,6 +1,6 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { HistoryOutlined, LeftOutlined, RightOutlined, ReloadOutlined } from '@ant-design/icons'
-import type { InterviewSessionClient } from '../services/internalInterviewService'
+import type { InterviewRecording, InterviewSessionClient } from '../services/internalInterviewService'
 import { buildInterviewReport, type InterviewReportRow, type ReviewState } from '../services/interviewReviewEvidence'
 import { validInterviewChoices } from '../services/interviewChoices'
 import { InterviewActivitySummary, SessionActivity } from './InterviewActivitySummary'
@@ -11,9 +11,11 @@ import type { InternalInterviewEvent, InternalInterviewView, InternalInterviewCo
 import type { RecruitmentInterviewFeedback } from '../types/payroll'
 import { personName } from '../services/interviewParticipantHistory'
 import InterviewRecordingReview from './InterviewRecordingReview'
+import InterviewAnswerPlayback from './InterviewAnswerPlayback'
 import './InterviewEvidenceReview.css'
 
 type ReviewProps = {
+  preferRecording?: boolean
   context?: InternalInterviewContext | null
   client: InterviewSessionClient
   events: InternalInterviewEvent[]
@@ -68,23 +70,25 @@ function ChoiceDetail({ row }: { row: InterviewReportRow }) {
   </section>
 }
 
-function AnswerDetail({ row, go }: { row: InterviewReportRow; go: (id: number) => void }) {
+type AnswerProps = { row: InterviewReportRow; go: (id: number) => void; audio?: ReactNode }
+
+function AnswerDetail({ row, go, audio }: AnswerProps) {
   return <article className="ire-detail" aria-label={'Question ' + row.number}>
     <div className="ire-detail-meta">
       <b>Q{row.number} · {questionLabel(row)}</b>
       <span className={'ire-state ' + row.state}>{status[row.state]}</span>
     </div>
     <h2>{row.question.text}</h2>
-    {row.choice ? <ChoiceDetail row={row}/> : <OpenAnswerDetail row={row} go={go}/>}
+    {row.choice ? <ChoiceDetail row={row}/> : <OpenAnswerDetail row={row} go={go} audio={audio}/>}
   </article>
 }
 
-function OpenAnswerDetail({ row, go }: { row: InterviewReportRow; go: (id: number) => void }) {
+function OpenAnswerDetail({ row, go, audio }: AnswerProps) {
   return <>
     <div className="ire-pair">
       <section className="ire-card ire-answer">
         <h3><WorkspaceIcon icon="contactMessage"/>Candidate answer</h3>
-        {row.answer ? <><p>{row.answer.text}</p><small>Submitted at {utc(row.answer.createdAtUtc).toLocaleTimeString()}</small></>
+        {row.answer ? <><p>{row.answer.text}</p>{audio}<small>Submitted at {utc(row.answer.createdAtUtc).toLocaleTimeString()}</small></>
           : <p>{row.state === 'timedOut' ? 'Time expired before submission.' : 'No answer submitted.'}</p>}
       </section>
       <section className="ire-card ire-expected">
@@ -109,7 +113,9 @@ function OpenAnswerDetail({ row, go }: { row: InterviewReportRow; go: (id: numbe
   </>
 }
 
-function Questions({ rows, selectedId, go }: { rows: InterviewReportRow[]; selectedId?: number; go: (id: number) => void }) {
+function Questions({ rows, selectedId, go, audioClient }: {
+  rows: InterviewReportRow[]; selectedId?: number; go: (id: number) => void; audioClient?: InterviewSessionClient
+}) {
   const [filter, setFilter] = useState('all')
   const visible = rows.filter(row => {
     if (filter === 'mcq') return !!row.choice
@@ -119,6 +125,24 @@ function Questions({ rows, selectedId, go }: { rows: InterviewReportRow[]; selec
   })
   const selected = Math.max(0, visible.findIndex(row => row.question.id === selectedId))
   const current = visible[selected]
+  // Fetch the room index once for all questions. Refresh it if another answer arrives.
+  const lastAnswer = rows.reduce((id, row) => row.choice ? id : Math.max(id, row.answer?.id ?? 0), 0)
+  const [index, setIndex] = useState<{ client: InterviewSessionClient; clips?: InterviewRecording[] }>()
+  const [retry, reload] = useState(0)
+  useEffect(() => {
+    if (!audioClient || !lastAnswer) return
+    let active = true
+    void audioClient.recordings().then(records => {
+      if (active) setIndex({ client: audioClient, clips: records.filter(record =>
+        record.interviewId === audioClient.id && record.status === 'Ready' && record.contentType.startsWith('audio/')
+        && record.answerEventId && record.clipIndex && record.clipIndex > 0) })
+    }).catch(() => { if (active) setIndex({ client: audioClient }) })
+    return () => { active = false }
+  }, [audioClient, lastAnswer, retry])
+  const audio = audioClient && current?.answer && index?.client === audioClient && (index.clips
+    ? <InterviewAnswerPlayback key={current.answer.id} client={audioClient}
+        clips={index.clips.filter(c => c.answerEventId === current.answer?.id)} />
+    : <button type="button" onClick={() => { setIndex(undefined); reload(n => n + 1) }}>Audio unavailable · Retry</button>)
   const list = useRef<HTMLDivElement>(null)
   useEffect(() => {
     const container = list.current
@@ -158,7 +182,7 @@ function Questions({ rows, selectedId, go }: { rows: InterviewReportRow[]; selec
         {visible.map(row => <option key={row.question.id} value={row.question.id}>Q{row.number} · {row.question.text}</option>)}
       </select>}
     </nav>
-    {current ? <AnswerDetail key={current.question.id} row={current} go={id => { setFilter('all'); go(id) }}/>
+    {current ? <AnswerDetail key={current.question.id} row={current} go={id => { setFilter('all'); go(id) }} audio={audio}/>
       : <p className="ire-empty">No questions match this filter.</p>}
   </div>
 }
@@ -345,7 +369,7 @@ function ReviewErrors({ report, client, completed }: { report: Report; client: I
 
 export default function InterviewEvidenceReview(props: ReviewProps) {
   const { client, events, view, onError } = props
-  const [tab, setTab] = useState<Tab>('answers')
+  const [tab, setTab] = useState<Tab>(props.preferRecording && view.configuration.recordingEnabled && view.recordingConsent ? 'replay' : 'answers')
   const [selected, setSelected] = useState<number>()
   if (view.isCandidate || view.interviewId !== client.id) return null
   const report = view.configuration.mode === 'Human' && !events.some(e => e.kind === 'question')
@@ -382,7 +406,8 @@ export default function InterviewEvidenceReview(props: ReviewProps) {
         {report.rows.length > report.answered && <span><b>{report.rows.length - report.answered}</b> unanswered</span>}
       </div>}
     </div>
-    {report && active === 'answers' && <Questions rows={report.rows} selectedId={selected} go={go}/>}
+    {report && active === 'answers' && <Questions key={view.interviewId} rows={report.rows} selectedId={selected} go={go}
+      audioClient={replay ? client : undefined}/>}
     {report && active === 'summary' && <Highlights report={report} completed={completed} go={go}/>}
     {report && active === 'scores' && completed && view.transcriptionConsent && view.configuration.mode !== 'Human' &&
       <ScoreComparison key={view.interviewId + '-' + props.feedbackRevision} {...props} report={report} go={go}/>}
@@ -400,7 +425,7 @@ export default function InterviewEvidenceReview(props: ReviewProps) {
           <div><strong>{who}</strong><p>{line.text}</p></div></article>
       })}
     </section>}
-    {active === 'replay' && replay && <InterviewRecordingReview client={client} events={events} onError={onError}/>}
+    {active === 'replay' && replay && <InterviewRecordingReview client={client} view={view} events={events} onError={onError}/>}
     {report && <ReviewErrors key={report.errors.active.map(event => event.id).join(',')} report={report} client={client} completed={completed}/>}
   </section>
 }

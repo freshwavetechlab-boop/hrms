@@ -1,4 +1,5 @@
 using Dapper;
+using MySqlConnector;
 using Payroll.API.Models;
 using Payroll.API.Services;
 using static Payroll.API.Services.InternalInterviewPolicy;
@@ -9,6 +10,39 @@ public sealed partial class InternalInterviewRepository
 {
     internal const int AnswerGraceSeconds = 10;
     internal const int VoiceReviewSeconds = 120;
+    // The session lock serializes submissions. The answer and all replay metadata
+    // become visible together only once the original bytes are on private storage.
+    private async Task SaveAnswerClipsAsync(MySqlConnection db, MySqlTransaction tx, InternalInterviewSession session,
+        long answerId, IReadOnlyList<InterviewVoiceClip> clips, CancellationToken ct)
+    {
+        var media = recordingStore ?? throw new InternalInterviewException(503, "Voice storage is not configured.");
+        var used = await db.ExecuteScalarAsync<long>("""
+            SELECT COALESCE(SUM(SizeBytes),0) FROM recruitment_internal_interview_recordings
+            WHERE InterviewId=@InterviewId AND AnswerEventId IS NOT NULL
+            """, new { session.InterviewId }, tx);
+        Require(used + clips.Sum(c => c.Audio.LongLength) <= media.MaxBytes,
+            "This interview's voice storage limit was reached. Submit text only.", 413);
+        await db.ExecuteAsync("""
+            INSERT INTO recruitment_internal_interview_recordings
+                (Id,InterviewId,AnswerEventId,ClipIndex,Status,StorageKey,ContentType,SizeBytes,StartedAtUtc,EndedAtUtc,CreatedByUserId)
+            VALUES (@Id,@InterviewId,@answerId,@part,'Ready',@StorageKey,@ContentType,@size,@TranscribedAtUtc,@saved,@CreatedByUserId)
+            """, clips.Select((clip, i) => new { clip.Id, session.InterviewId, answerId, part = i + 1, clip.StorageKey,
+                clip.ContentType, size = clip.Audio.Length, clip.TranscribedAtUtc, saved = Now, session.CreatedByUserId }), tx);
+        var saved = new List<string>();
+        try
+        {
+            foreach (var clip in clips)
+            {
+                await media.WriteClipAsync(clip, ct);
+                saved.Add(clip.StorageKey);
+            }
+        }
+        catch
+        {
+            foreach (var key in saved) await media.DeleteAsync(key, CancellationToken.None);
+            throw;
+        }
+    }
     // One bounded reading allowance per FrevMeet AI turn, including synthesis and
     // event polling. Replay/rejoin cannot restart it or move the scheduled end.
     internal const int PromptSeconds = 45;

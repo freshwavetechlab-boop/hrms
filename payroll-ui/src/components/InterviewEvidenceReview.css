@@ -78,6 +78,20 @@
 .ire-choices strong { font-size:12px; }
 .ire-choice-links { display:flex; flex-wrap:wrap; gap:6px; }
 .ire-answer { background:linear-gradient(115deg,#f0f8ff,#fff); }
+.ire-voice {
+  display:grid; grid-template-columns:minmax(0,1fr); gap:7px; padding:10px;
+  background:linear-gradient(120deg,#e3f2ff,#f2fbff); border:1px solid #bddffb; border-radius:13px;
+  color:#385974; font-size:12px;
+}
+.ire-voice-parts { display:flex; align-items:center; flex-wrap:wrap; gap:6px; }
+.ire-voice-parts strong { color:#134c7d; font-size:13px; }
+.ire .ire-voice-parts button {
+  display:inline-flex; align-items:center; gap:6px; padding:6px 10px; color:#065da8; font-size:13px;
+  border-color:#a9d4f8; box-shadow:0 2px 4px #0b4f8220; border-radius:999px;
+}
+.ire-voice-parts .anticon { font-size:19px; }
+.ire-voice audio { width:100%; min-width:0; height:42px; }
+.ire-voice [role=status] { font-weight:600; }
 .ire-expected { background:linear-gradient(115deg,#ecf9f5,#fcfffe); border-color:#c2e6df; }
 .ire-expected h3 { color:#075f58; }
 .ire-expected .ire-reference { border:0; background:none; padding:0; color:#0067b1; text-decoration:underline; text-align:left; align-self:start; }

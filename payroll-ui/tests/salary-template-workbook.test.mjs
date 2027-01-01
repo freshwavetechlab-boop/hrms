@@ -10,6 +10,7 @@ function compile(name) {
   code = code.replace(/from ['"]\.\/([^'"]+)['"]/g, (_, dependency) => `from '${compile(dependency)}'`)
   const url = 'data:text/javascript;base64,' + Buffer.from(code).toString('base64'); cache.set(name, url); return url
 }
+const rounding = await import(compile('salaryTemplateInput'))
 const { buildSalaryTemplateWorkbook: build } = await import(compile('salaryTemplateWorkbook'))
 const { buildXlsxBlob } = await import(compile('xlsx'))
 const { evaluatePayrollFormula: evaluate } = await import(compile('payrollFormula'))
@@ -33,6 +34,17 @@ const makeValues = (sheet, rowIndex, edits) => {
   }
   return calculate
 }
+
+test('template Excel uses the selected precision on each component and its dependents', () => {
+  const { withTemplateRounding } = rounding
+  for (const enabled of [true, false]) {
+    const salary = build(withTemplateRounding(template, enabled), components, context)[0]
+    const cell = makeValues(salary, 5, { C6: 26, D6: 13, E6: 13, I6: 100.50 })
+    assert.equal(cell('J6'), enabled ? 50 : 50.25)
+    assert.equal(cell('L6'), enabled ? 20 : 20.10)
+    assert.equal(cell('N6'), enabled ? 8 : 8.44)
+  }
+})
 
 test('client/location workbook contains live row-local formulas and blank attendance/employee inputs without mutating saved rules', async () => {
   const before = JSON.stringify({ components, template })

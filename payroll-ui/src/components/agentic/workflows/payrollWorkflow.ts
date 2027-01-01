@@ -7,6 +7,7 @@ import { component0, structure0, drop0, location0, workWeekOptionsFromDrops, wor
 import { calculationChoices, calculationKind, displayFormula, validateSalaryComponent } from '../../../utils/salaryComponentConfig'
 import { scopeSalaryTemplates, salaryTemplateClientIds } from '../../../utils/salaryTemplateContext'
 import { nonNegativeSalaryAmount } from '../../../utils/salaryTemplateFormulaValidation'
+import { prepareTemplateDraft, templateRounding } from '../../../utils/salaryTemplateInput'
 import { salaryTemplateReadiness } from '../../../utils/salaryTemplateReadiness'
 import { payrollTask, type PayrollAgenticTaskId, type PayrollJourneyContext, type PayrollToolRequest, type PayrollToolReceipt } from '../../../utils/payrollAgentic'
 import { inlineOperation, inlineRequest, InlineWorkflowCancelled, type InlineQuestion, type InlineWorkflowContext, type InlineWorkflowResult } from '../inlineWorkflow'
@@ -151,7 +152,7 @@ async function templateFlow(ctx: Ctx): Promise<InlineWorkflowResult> {
     const ordered = [...draft.lines.map(line => line.componentId).filter(id => ids.includes(id)), ...ids.filter(id => !draft.lines.some(line => line.componentId === id))]
     for (const componentId of ordered) {
       const component = masters.find(row => String(row.id) === componentId)!, previous = draft.lines.find(line => line.componentId === componentId)
-      const line: StructureLine = { ...(previous || { componentId, value: '', formula: '0', calculationType: 'Formula', baseComponent: '', proRataOverride: '', roundingMode: '' }) }
+      const line: StructureLine = { ...(previous || { componentId, value: '', formula: '0', calculationType: 'Formula', baseComponent: '', proRataOverride: '', roundingMode: templateRounding(draft) || '' }) }
       if (calculationKind(component.calculationType) === 'Daily Rate') { line.calculationType = 'Daily Rate'; line.value = String(await num(ctx, `What is the ${component.name} daily rate? 0 keeps an employee-specific input.`, Number(previous?.value) || 0)); line.formula = '' }
       else if (calculationKind(component.calculationType) === 'Manual / Variable') { line.calculationType = 'Manual / Variable'; line.value = ''; line.formula = '' }
       else {
@@ -166,11 +167,12 @@ async function templateFlow(ctx: Ctx): Promise<InlineWorkflowResult> {
       const line = draft.lines.find(row => row.componentId === id)!, name = masters.find(row => String(row.id) === id)!.name
       line.proRataOverride = await choose(ctx, `${name}: should payroll adjust this full-month result for payable days?`, [{ value: '', label: 'Use component setting' }, { value: 'true', label: 'Apply payable days / payroll divisor' }, { value: 'false', label: 'Use calculated value without another adjustment' }], line.proRataOverride || '')
     }
+    draft = prepareTemplateDraft(draft)
     const readiness = salaryTemplateReadiness(draft, masters)
     if (readiness.status === 'Draft') { ctx.say(readiness.reason, 'error'); continue }
     const attendanceWarnings = draft.lines.filter(line => (line.proRataOverride ? line.proRataOverride === 'true' : masters.find(row => String(row.id) === line.componentId)?.proRata) && /\b(?:PAYABLE_DAYS|PRESENT_DAYS|LOP_DAYS|[A-Z0-9_]+_EARNED)\b/i.test(line.formula || '')).map(line => masters.find(row => String(row.id) === line.componentId)!.name)
     if (attendanceWarnings.length) ctx.say(`Review attendance adjustment for ${attendanceWarnings.join(', ')}. Their expressions already use attendance/earned values; another adjustment may reduce them twice. Use Edit to change the override when that is not intended.`, 'info')
-    if (!await review(ctx, 'Review the client salary template before saving', [{ label: 'Template', value: draft.name }, { label: 'Components in calculation order', value: draft.lines.map(line => ({ Component: masters.find(row => String(row.id) === line.componentId)!.name, Formula: line.formula || line.value || line.calculationType, 'Attendance override': line.proRataOverride || 'Component setting', Rounding: line.roundingMode || 'Component setting' })) }, ...(shared ? [{ label: 'Client copy', value: 'A separate copy for this client will be created from the shared template.' }] : [])])) continue
+    if (!await review(ctx, 'Review the client salary template before saving', [{ label: 'Template', value: draft.name }, { label: 'Components in calculation order', value: draft.lines.map(line => ({ Component: masters.find(row => String(row.id) === line.componentId)!.name, Formula: line.formula || line.value || line.calculationType, 'Attendance override': line.proRataOverride || 'Component setting', Rounding: line.roundingMode === 'TemplateRupee' ? 'Nearest rupee' : 'Keep paise' })) }, ...(shared ? [{ label: 'Client copy', value: 'A separate copy for this client will be created from the shared template.' }] : [])])) continue
     const result = await inlineRequest(ctx, 'Saving the reviewed client salary template', () => original && !shared ? updateClientSalaryTemplate(ctx.clientId, draft, original, options) : createClientSalaryTemplate(ctx.clientId, draft, options))
     if (!result) return pending('Template save was not confirmed. The reviewed formulas remain in this draft.')
     ctx.say(`Salary template “${result.name}” saved.`, 'success')

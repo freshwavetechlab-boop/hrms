@@ -271,7 +271,6 @@ WHERE client_id=@clientId AND employee_id IN @ids AND attendance_date BETWEEN @f
             return parts[0].Lines;
         }
         var factor = payable / divisor;
-        decimal Round(decimal value) => decimal.Round(value, gross.Precision);
         var groups = parts.SelectMany(p => p.Lines.Select(l => (p.Share, p.Period, Line: l, Trace: p.Trace.FirstOrDefault(t => t.Code == l.Component.Code))))
             .GroupBy(x => x.Line.Component.Id).ToList();
         var monthly = groups.ToDictionary(g => g.First().Line.Component.Code, g => g.Sum(x => x.Line.Monthly * x.Share.Weight), StringComparer.OrdinalIgnoreCase);
@@ -287,8 +286,13 @@ WHERE client_id=@clientId AND employee_id IN @ids AND attendance_date BETWEEN @f
                 if (paid.Count > 0 && IsMonthlyProfileRule(paid))
                     monthlyRules.Add(paid[^1].Component);
             }
+            // When profiles use different templates preserve the precision of
+            // each share. A single template posts the combined component once.
+            var precision = group.All(item => item.Line.Precision == last.Line.Precision)
+                ? last.Line.Precision : TemplatePrecision.Legacy;
+            decimal Round(decimal value) => PostAmount(value, precision, gross);
             var equivalent = Round(monthly[component.Code]);
-            var raw = group.Sum(item => (item.Line.EarnedOverride ?? (item.Line.DailyRate is decimal dailyRate
+            var raw = group.Sum(item => (item.Line.BeforeRounding ?? item.Line.EarnedOverride ?? (item.Line.DailyRate is decimal dailyRate
                 ? dailyRate * payable : item.Line.Component.ProRata ? item.Line.Monthly * factor : item.Line.Monthly)) * item.Share.Weight);
             var earned = Round(raw);
             var governed = group.Where(x => x.Line.PfPolicy is not null).ToList();
@@ -300,10 +304,11 @@ WHERE client_id=@clientId AND employee_id IN @ids AND attendance_date BETWEEN @f
                 raw = earned = equivalent = Round(pf.Contribution + manual);
             }
             results.Add(new(component with { ProRata = false }, equivalent, pf, EarnedOverride: earned,
-                EsicCovered: group.Any(x => x.Line.EsicCovered == true && x.Share.Weight > 0)));
+                EsicCovered: group.Any(x => x.Line.EsicCovered == true && x.Share.Weight > 0)) { Precision = precision });
             if (trace is not null && last.Trace is { } line)
                 trace.Add(line with { Monthly = equivalent, Earned = earned, Raw = raw, ProRata = false, DailyRate = null,
-                    UnroundedEarned = raw, LocationParts = null,
+                    Rounding = pf is null ? RoundingDescription(precision) : line.Rounding,
+                    TemplateRoundingDigits = TemplateDigits(precision), UnroundedEarned = raw, LocationParts = null,
                     Substituted = string.Join(" + ", group.Select(x => $"{x.Share.Start:dd MMM}–{x.Share.End:dd MMM} ({x.Share.Weight:P2})")) });
         }
         // Use posted earnings across profiles before state-specific location rules.

@@ -11,7 +11,7 @@ public class PayrollCalculationSafetyTests
     private static object Component(string id, string code, string formula, string category = "Earning", int priority = 10, bool prorata = false, bool taxable = true, string statutory = "None", string calculation = "Formula") =>
         new { id, code, name = code, formula, value = formula, category, priority, proRata = prorata, taxable, statutoryType = statutory, calculationType = calculation, active = true, payType = "Fixed Pay" };
 
-    private static PayRunEmployee Calculate(object[] components, decimal days = 30, Dictionary<string, decimal>? overrides = null, decimal tds = -1, decimal seedTds = 0, PayrollAdjustment[]? adjustments = null, string client = "11", decimal annualCtc = 360000m, int payrollDays = 30, PfPolicyPeriod? pfPeriod = null, string salaryStructureId = "1", object? statutory = null, bool bulkSalaryInputs = false, string? salaryInputTemplateId = null, string? skillCategory = null, string? dob = null, string? designation = null, string? employmentType = null, CategoryWages? wages = null, string? personalJson = null, decimal? pfCeiling = null)
+    private static PayRunEmployee Calculate(object[] components, decimal days = 30, Dictionary<string, decimal>? overrides = null, decimal tds = -1, decimal seedTds = 0, PayrollAdjustment[]? adjustments = null, string client = "11", decimal annualCtc = 360000m, int payrollDays = 30, PfPolicyPeriod? pfPeriod = null, string salaryStructureId = "1", object? statutory = null, bool bulkSalaryInputs = false, string? salaryInputTemplateId = null, string? skillCategory = null, string? dob = null, string? designation = null, string? employmentType = null, CategoryWages? wages = null, string? personalJson = null, decimal? pfCeiling = null, string roundingMode = "")
     {
         var repo = typeof(PayRunRepository);
         var type = repo.GetNestedType("PayRunSourceEmployee", BindingFlags.NonPublic)!;
@@ -27,10 +27,37 @@ public class PayrollCalculationSafetyTests
         if (salaryInputTemplateId is not null) Set("SalaryInputTemplateId", salaryInputTemplateId);
         if (pfPeriod is not null) Set("PfPolicyPeriod", pfPeriod);
         Set("SalaryComponents", overrides ?? []); Set("HasPersonalDetails", true); Set("Tds", seedTds);
-        var lines = components.Select(component => new { componentId = component.GetType().GetProperty("id")!.GetValue(component) });
+        var lines = components.Select(component => new { componentId = component.GetType().GetProperty("id")!.GetValue(component), roundingMode });
         var json = JsonSerializer.Serialize(new { salaryComponents = components, salaryStructures = new[] { new { id = "1", clientId = client, active = true, lines } },statutory });
         try { return (PayRunEmployee)repo.GetMethod("BuildEmployee", BindingFlags.Static | BindingFlags.NonPublic)!.Invoke(null, [1, employee, json, "2026-09", payrollDays, days, days, adjustments ?? [], 0m, 0m, tds, false, "TDS"])!; }
         catch (TargetInvocationException exception) { throw exception.InnerException!; }
+    }
+
+    [Theory]
+    [InlineData("TemplateRupee", 35873, 3195, 3461, 32470)]
+    [InlineData("TemplatePaise", 35873.30, 3194.88, 3461.12, 32470.42)]
+    [InlineData("", 35873.30, 3194.88, 3461.12, 32470.42)]
+    public void TemplateRoundingPostsConsistentWagesBenefitsAndNet(string mode, decimal gross, decimal pf, decimal employer, decimal net)
+    {
+        var row = Calculate([Component("1", "BASIC", "1024 * 26"), Component("2", "ALLOW", "7500"),
+            Component("3", "BONUS", "1749.30"), Component("4", "EMP_PF", "BASIC_EARNED * 12%", "Deduction"),
+            Component("5", "ER_PF", "BASIC_EARNED * 13%", "Benefit"), Component("6", "TAX", "208", "Deduction")],
+            roundingMode: mode);
+        Assert.Equal(gross, row.GrossPay);
+        Assert.Equal(pf, Amount(row, "EMP_PF"));
+        Assert.Equal(employer, Amount(row, "ER_PF"));
+        Assert.Equal(net, row.NetPay);
+    }
+
+    [Fact]
+    public void TemplateRoundingDoesNotRoundADailyRateOrChangeACorrectionInput()
+    {
+        var row = Calculate([Component("1", "RATE", "6.55", "Correction", calculation: "Fixed Amount"),
+            Component("2", "DAILY", "6.55", calculation: "Daily Rate"),
+            Component("3", "ALLOW", "RATE * 10", priority: 20)], days: 10, roundingMode: "TemplateRupee");
+        Assert.Equal(66m, Amount(row, "DAILY"));
+        Assert.Equal(66m, Amount(row, "ALLOW"));
+        Assert.Equal(132m, row.NetPay);
     }
 
     private static decimal Amount(PayRunEmployee row, string code)

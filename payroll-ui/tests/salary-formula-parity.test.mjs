@@ -14,6 +14,27 @@ const { evaluatePayrollFormula: evaluate, inspectPayrollFormula, payrollFormulaE
 const { validateSalaryTemplateFormula: validate, suggestSalaryTemplateFormula: suggest } = load('salaryTemplateFormulaValidation')
 const { calculateSalaryDetails, calculateSalaryTotals } = load('salary')
 
+test('one template switch covers monthly, prorated and dependent amounts while old templates keep paise', () => {
+  const { templateRounding, withTemplateRounding } = load('salaryTemplateInput')
+  const fresh = { id: 0, lines: [] }
+  assert.equal(templateRounding(fresh), 'TemplateRupee')
+  assert.equal(templateRounding(withTemplateRounding(fresh, false)), 'TemplatePaise')
+  const components = [
+    { id: 1, code: 'BASIC', category: 'Earning', formula: '100.50', proRata: true },
+    { id: 2, code: 'PHONE', category: 'Earning', formula: '65.4' },
+    { id: 3, code: 'PF', category: 'Deduction', formula: 'BASIC_EARNED * 13%' },
+    { id: 4, code: 'ER_PF', category: 'Benefit', formula: '65.499' },
+  ].map(c => ({ ...c, calculationType: 'Formula', active: true }))
+  const original = { id: 17, lines: components.map(c => ({ componentId: String(c.id) })) }
+  const calc = template => calculateSalaryDetails(0, components, template, {}, { payrollDays: 30, payableDays: 15 })
+  const rounded = calc(withTemplateRounding(original, true))
+  assert.deepEqual(rounded.map(r => [r.monthly, r.earned]), [[101, 50], [65, 65], [7, 7], [65, 65]])
+  assert.equal(calculateSalaryTotals(rounded, 'earned').net, 108)
+  assert.deepEqual(calc(withTemplateRounding(original, false)).map(r => r.earned), [50.25, 65.4, 6.53, 65.50])
+  assert.equal(calc(original)[0].monthly, 100.50)
+  assert.equal(load('salary').money(32470.42), 'Rs 32,470.42')
+})
+
 test('PF inputs use the selected month and employee switch without saving calculated wages', () => {
   const basic = { id: '1', code: 'BASIC', active: true, category: 'Earning', proRata: true, calculationType: 'Formula',
     formula: '(MONTHLY_CTC - IF(PF_INCLUDED, ROUND(MIN(MONTHLY_CTC / 2.13, PF_MONTHLY_CEILING) * 13%, 0), 0)) / 2' }

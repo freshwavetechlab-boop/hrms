@@ -290,11 +290,14 @@ public sealed partial class PayRunRepository
             var parts=group.Select(item=>new PayrollLocationComponentPart(item.Item.Part.PartKey,item.Item.Part.AssignmentId,item.Item.Part.WorkLocationId,
                 item.Item.Part.SalaryStructureId,item.Item.Part.PayrollDays,item.Item.Part.PresentDays,item.Item.Part.PayableDays,"SourceFormulaPerPart",
                 item.Line.Component.Formula,item.Line.Monthly,LocationEarned(item.Line,item.Item.Part),
-                item.Item.Trace.SingleOrDefault(line=>line.Code==item.Line.Component.Code)?.UnroundedEarned) { NamedOperands=item.Item.Part.NamedInputs,
+                item.Line.BeforeRounding ?? item.Item.Trace.SingleOrDefault(line=>line.Code==item.Line.Component.Code)?.UnroundedEarned) { NamedOperands=item.Item.Part.NamedInputs,
                     LocationOperands=period.ManagedRules?item.Item.Part.LocationOperands:null,LocationRulesRevision=period.ManagedRules?period.LocationRulesRevision:null }).ToArray();
+            var sitePrecision = group.All(x => x.Line.Precision == group.First().Line.Precision)
+                ? group.First().Line.Precision : TemplatePrecision.Legacy;
+            AllocateRoundedParts(parts, sitePrecision, grossBasis);
             var earnedTotal=parts.Sum(part=>part.Earned);
-            var monthlyEquivalent=period.ManagedRules?(payableDays>0?decimal.Round(earnedTotal*payrollDays/payableDays,grossBasis.Precision):earnedTotal):referenceLine?.Monthly??0;
-            results[group.Key]=new(first with{ProRata=false},monthlyEquivalent,EarnedOverride:earnedTotal,LocationParts:parts);
+            var monthlyEquivalent=period.ManagedRules?(payableDays>0?PostAmount(earnedTotal*payrollDays/payableDays,sitePrecision,grossBasis):earnedTotal):referenceLine?.Monthly??0;
+            results[group.Key]=new(first with{ProRata=false},monthlyEquivalent,EarnedOverride:earnedTotal,LocationParts:parts) { Precision = sitePrecision };
         }
         var values=reference.Part.NamedInputs is null?new Dictionary<string,decimal>(StringComparer.OrdinalIgnoreCase):new Dictionary<string,decimal>(reference.Part.NamedInputs.Values,StringComparer.OrdinalIgnoreCase);
         values["OT_HOURS"]=employee.Overtime?.Hours ?? 0;
@@ -411,14 +414,19 @@ public sealed partial class PayRunRepository
                 "Manual / Variable"=>0,
                 _=>throw new InvalidOperationException($"{component.Code}: this calculation type needs an explicit reviewed monthly location-allocation rule.")
             });
-            var monthlyAmount=Math.Max(0,decimal.Round(raw,grossBasis.Precision));
+            var precision = managedPf is null && entry.All(x => x.Line.Precision == entry[0].Line.Precision)
+                ? entry[0].Line.Precision : TemplatePrecision.Legacy;
+            var monthlyAmount = Math.Max(0, PostAmount(raw, precision, grossBasis));
             var unpaid = payableDays == 0 && employeeRates.TryGetValue(id, out var prorate) && !prorate;
-            var earned=unpaid?0:managedPf is not null?monthlyAmount:component.ProRata?decimal.Round(monthlyAmount*payableDays/payrollDays,grossBasis.Precision):monthlyAmount;
+            var prorationBase = precision == TemplatePrecision.Legacy ? monthlyAmount : Math.Max(0, raw);
+            var rawEarned = unpaid ? 0 : managedPf is null && component.ProRata ? prorationBase * payableDays / payrollDays : prorationBase;
+            var earned = PostAmount(rawEarned, precision, grossBasis);
             var parts=entry.Select(item=>new PayrollLocationComponentPart(item.Item.Part.PartKey,item.Item.Part.AssignmentId,item.Item.Part.WorkLocationId,
                 item.Item.Part.SalaryStructureId,item.Item.Part.PayrollDays,item.Item.Part.PresentDays,item.Item.Part.PayableDays,"Monthly",component.Formula,item.Line.Monthly,0) { NamedOperands=item.Item.Part.NamedInputs,
                     LocationOperands=period.ManagedRules?item.Item.Part.LocationOperands:null,LocationRulesRevision=period.ManagedRules?period.LocationRulesRevision:null }).ToArray();
             results[id]=new(component with{ProRata=false},period.ManagedRules||siteRate?monthlyAmount:reference.Projection.FirstOrDefault(line=>line.Component.Id==id)?.Monthly??monthlyAmount,
-                PfPolicy:managedPf,EarnedOverride:earned,LocationParts:parts);
+                PfPolicy:managedPf,EarnedOverride:earned,LocationParts:parts)
+            { Precision = precision, BeforeRounding = precision == TemplatePrecision.Legacy ? null : rawEarned };
             values[id]=values[component.Code]=monthlyAmount;
             if (!period.ManagedRules || !IsPfContribution(component))
                 values[id+"_MONTHLY"]=values[component.Code+"_MONTHLY"]=monthlyAmount;
@@ -441,9 +449,10 @@ public sealed partial class PayRunRepository
                 : hardshipActive && (line.Component.Code=="HARDSHIP_RATE" || ReferencesHardshipRate(line.Component.Formula))
                 ? calculated.SelectMany(item=>item.Trace).Where(t=>t.Code==line.Component.Code && t.Source.Contains("hardship rate",StringComparison.Ordinal)).OrderByDescending(t=>t.Source.StartsWith("Estimate:",StringComparison.Ordinal)).Select(t=>t.Source).FirstOrDefault()??"Posting site / effective hardship rate"
                 : line.PfPolicy is not null?"Effective-dated PF policy (combined location base)":period.ManagedRules?"Main template / current location rules":"Reviewed saved location attendance allocations",
-                "Actual engine component rounding retained; no second attendance proration.",
+                line.Precision == TemplatePrecision.Legacy ? "Actual engine component rounding retained; no second attendance proration." : RoundingDescription(line.Precision),
                 ReferencesWageRate(line.Component.Formula) && employee.Wages?.Resolve(payableDays, payrollDays) is decimal dailyWage
                     ? new() { [PayrollValueCatalogue.WageRate] = dailyWage } : []) {ComponentId=period.ManagedRules?line.Component.Id:"",CalculationType=period.ManagedRules?line.Component.CalculationType:"",BaseComponent=period.ManagedRules?line.Component.BaseComponent:"",
+                    TemplateRoundingDigits = TemplateDigits(line.Precision),
                     EmployeeProRata=employeeRates.TryGetValue(line.Component.Id, out var enabled) ? enabled : null,
                     LocationParts=line.LocationParts,NamedOperandParts=line.LocationParts?.Any(part=>part.NamedOperands is not null)==true?line.LocationParts.Where(part=>part.NamedOperands is not null).ToDictionary(part=>part.PartKey,part=>part.NamedOperands!):null,UnroundedEarned=line.LocationParts?.All(part=>part.UnroundedEarned.HasValue)==true ? line.LocationParts.Sum(part=>part.UnroundedEarned!.Value) : null});
         if (employee.MonthlySplit is { } split && !employee.DeferSplitLevies)

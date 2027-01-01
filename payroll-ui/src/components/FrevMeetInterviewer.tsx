@@ -7,7 +7,7 @@ import type { Delivery } from '../services/interviewActor'
 import { interviewerVoice, isClarificationRequest, speakOnDevice } from '../services/interviewVoice'
 import { WorkspaceIcon } from '../theme/WorkspaceTheme'
 import type { InternalInterviewEvent, InternalInterviewView } from '../types/internalInterviews'
-import type { InterviewSessionClient } from '../services/internalInterviewService'
+import type { InterviewSessionClient, InterviewVoiceClip } from '../services/internalInterviewService'
 import type { FrevMeetMedia } from '../services/frevMeetMedia'
 import { interviewTurn, interruptOnSpeech, recordMeetingAnswer, type AnswerRecording } from '../services/frevMeetInterview'
 import { validInterviewChoices } from '../services/interviewChoices'
@@ -23,7 +23,7 @@ export type MeetInterview = {
   busy: boolean
   text: string
   onText: (text: string) => void
-  submit: () => void
+  submit: (questionId: number, voice?: { clips: InterviewVoiceClip[]; eventKey: string }) => void
   retry: () => void
   takeControl?: () => void
 }
@@ -70,7 +70,8 @@ export default function FrevMeetInterviewer(props: Props) {
           : question ? <h2 lang={view.configuration.language}>{question.text}</h2>
           : <p>{candidate ? 'Your first question will appear here.' : 'Waiting for the candidate to connect and the first question to arrive.'}</p>}
       </div>}
-      {candidate && active && <CandidateTurn key={String(view.speechEnabled && view.transcriptionConsent)} {...props} present={setDelivery} question={question} listenNext={listenNext}
+      {candidate && active && <CandidateTurn key={[view.interviewId, view.consentAtUtc, view.speechEnabled, view.transcriptionConsent,
+        view.configuration.recordingEnabled, view.recordingConsent].join(':')} {...props} present={setDelivery} question={question} listenNext={listenNext}
         avatarReady={avatarReady}
         interruptible={interruptible} setInterruptible={setInterruptible}
         rate={rate} setRate={setRate} preferDevice={preferDevice} setPreferDevice={setPreferDevice}
@@ -115,6 +116,18 @@ function CandidateTurn(props: TurnProps) {
   const speech = view.speechEnabled === true && view.transcriptionConsent
   const mcq = question.questionType === 'MCQ' || view.configuration.questionFormat === 'MCQ'
   const voiceAnswer = speech && !mcq
+  // Draft clips live only in this question's component. A consent change, new
+  // turn or departure unmounts it and aborts unfinished transcription.
+  const canAttach = voiceAnswer && view.configuration.recordingEnabled && view.recordingConsent
+  const [clips, setClips] = useState<InterviewVoiceClip[]>([])
+  const [includeAudio, setIncludeAudio] = useState(true)
+  const submissionKey = useRef<string | undefined>(undefined)
+  const hasClips = canAttach && clips.length > 0
+  const editAnswer = (value: string) => {
+    if (!value.trim()) setClips([])
+    submissionKey.current = undefined
+    onText(value)
+  }
   const [phase, setPhase] = useState<Phase>('idle')
   const [settings, setSettings] = useState(false)
   const [error, setError] = useState('')
@@ -192,7 +205,12 @@ function CandidateTurn(props: TurnProps) {
           }
           const next = [latest.current.text.trimEnd(), draft.text.trim()].filter(Boolean).join(' ')
           if (next.length > 8000) throw new Error('This would exceed 8,000 characters. Shorten your answer or record a shorter clip.')
-          onText(next)
+          if (canAttach && draft.audioReceipt) {
+            if (clips.length < 10 && clips.reduce((size, item) => size + item.audio.size, clip.size) <= 12 * 1024 * 1024) {
+              setClips([...clips, { audio: clip, receipt: draft.audioReceipt }])
+            } else setError('The last clip was added as text only. Each answer can include up to 10 clips and 12 MB of audio.')
+          }
+          editAnswer(next)
           setPhase('idle')
         } catch (problem) { if (!request.signal.aborted) fail(problem) }
       }, onset)
@@ -350,7 +368,7 @@ function CandidateTurn(props: TurnProps) {
     {error && <p role="alert">{error}</p>}
     {mcq ? <ChoiceAnswer question={question} language={language} busy={busy} value={text}
       select={option => { if (playing) stopPlayback(); tried.current = true; onText(option) }}
-      submit={() => { stopPlayback(); props.submit() }}/> : <div className="fm-answer-box fm-draft">
+      submit={() => { stopPlayback(); props.submit(question.id) }}/> : <div className="fm-answer-box fm-draft">
       {voiceAnswer && <div className="fm-dictate">
         <FrevoPilotMicBar phase={dictating ? phase : 'idle'} time={clock(remaining)} speaking={props.speaking}
           label={micLabel} disabled={busy} onCancel={stop}
@@ -358,25 +376,37 @@ function CandidateTurn(props: TurnProps) {
             if (listening) recording.current?.finish()
             else { tried.current = true; void start(undefined, true) }
           }}/>
-        {!parsing && phase !== 'opening' && <span role="status" className={'fm-voice-state ' + (muted && phase === 'idle' ? 'muted' : phase)}>
+        {hasClips && !dictating ? <label className="fm-attach-audio" title="Include the original voice clips for authorized HR and panel review">
+          <input type="checkbox" checked={includeAudio} disabled={busy}
+            aria-label={`Attach ${clips.length} original voice clip${clips.length === 1 ? '' : 's'}`}
+            onChange={event => setIncludeAudio(event.target.checked)}/>
+          <span>{clips.length} <span className="fm-audio-kind">voice </span>clip{clips.length === 1 ? '' : 's'}</span>
+        </label> : !parsing && phase !== 'opening' && <span role="status" className={'fm-voice-state ' + (muted && phase === 'idle' ? 'muted' : phase)}>
           <i aria-hidden="true"/>{status}
         </span>}
       </div>}
       <label className="fm-draft-heading" htmlFor="fm-turn-text">Your answer</label>
       <textarea id="fm-turn-text" maxLength={8000} rows={4} disabled={busy} readOnly={dictating}
         placeholder={listening ? 'Listening…' : parsing ? 'Your words will appear here…' : speech ? 'Speak or type here…' : 'Type your answer…'}
-        value={text} onChange={e => { if (playing) stop(); tried.current = true; onText(e.target.value) }}/>
+        value={text} onChange={e => { if (playing) stop(); tried.current = true; editAnswer(e.target.value) }}/>
       <small>{!speech ? 'Voice is off. Type your answer to continue.'
         : listening ? 'Pause or press Stop to fill your answer. × discards this clip.'
         : parsing ? 'You can review the text before sending.'
         : phase === 'opening' ? 'Allow microphone access in your browser.'
+        : hasClips ? includeAudio ? 'Editing the text keeps the original audio. Uncheck to send text only.' : 'Only the text will be attached to this answer.'
         : hasAnswer ? 'Edit your draft before submitting.'
         : allowInterrupt && phase === 'speaking' ? 'Speak to interrupt or tap Start talking.'
         : muted ? 'Unmute & speak turns on your meeting mic.'
         : 'Press Stop or pause to fill your answer.'}</small>
       {hasAnswer && !dictating && <footer>
-        <button type="button" className="fm-clear" disabled={busy} onClick={() => onText('')}>Clear</button>
-        <button type="button" className="fm-primary" disabled={busy} onClick={() => { stopPlayback(); props.submit() }}>Submit answer</button>
+        <button type="button" className="fm-clear" disabled={busy} onClick={() => editAnswer('')}>Clear</button>
+        <button type="button" className="fm-primary" disabled={busy} onClick={() => {
+          stopPlayback()
+          if (hasClips && includeAudio) {
+            submissionKey.current ??= crypto.randomUUID()
+            props.submit(question.id, { clips, eventKey: submissionKey.current })
+          } else props.submit(question.id)
+        }}>{hasClips ? includeAudio ? 'Submit with audio' : 'Submit text only' : 'Submit answer'}</button>
       </footer>}
     </div>}
   </>

@@ -112,7 +112,9 @@
 .q-check-options .ant-btn { white-space: normal; height: auto; overflow-wrap: anywhere; }
 .q-profile-check .q-profile-suggestion, .q-profile-hint { background: #eff6ff; border-radius: .75rem; padding: .75rem; color: #26496d; line-height: 1.55; }
 .q-profile-hint { font-size: .83rem; }
-.recruitment-q-candidate-actions .ant-btn:not(.recruitment-q-record-edit) { width: 2rem; height: 2rem; padding: 0; }
+.recruitment-q-candidate-actions .ant-btn:not(.recruitment-q-record-edit, .recruitment-q-review-rounds) { width: 2rem; height: 2rem; padding: 0; }
+.recruitment-q-candidate-actions:has(.recruitment-q-review-rounds) { max-width: 8rem; }
+.recruitment-q-candidate-actions .recruitment-q-review-rounds { flex: 1 1 100%; font-size: .75rem; }
 .recruitment-q-candidate-details { grid-column: 1 / -1; color: var(--q-muted); font-size: .75rem; }
 .recruitment-q-candidate-details > summary { width: fit-content; cursor: pointer; font-weight: 700; }
 .recruitment-q-candidate-details > dl { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 9.5rem), 1fr)); gap: .5rem 1rem; margin: .625rem 0 0; }

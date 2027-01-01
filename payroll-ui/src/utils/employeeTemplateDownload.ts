@@ -2,7 +2,7 @@ import type { Component, Drop, Employee, Structure, WorkLocation, WorkflowApprov
 import { employeeFieldValue, employeeImportDefinition, type EmployeeFieldExchange } from './employeeFields'
 import { employeeMasterUpdateSalaryFields, employeeSalaryInputFields } from './employeeSalaryImport'
 import { scopeSalaryTemplates } from './salaryTemplateContext'
-import { firstSalaryRuleText } from './salaryTemplateInput'
+import { firstSalaryRuleText, templateMoneyDigits } from './salaryTemplateInput'
 import { calculateSalaryDetails } from './salary'
 import { excelCurrencyRound, translatePayrollExcelFormula } from './payrollFormulaWorkbook'
 import { parseImportPreviewSheets, type ImportPreviewSheet } from './importPreview'
@@ -101,9 +101,9 @@ function formulaPreview(template: Structure, components: Component[], fields: Bu
       else {
         const input = ref(`SALARY_INPUT:${id}`), configured = calculation?.source || ''
         const literal = /^[+-]?(?:\d[\d,]*(?:\.\d*)?|\.\d+)$/.test(configured) && Number.isFinite(Number(configured.replace(/,/g, ''))) && Number(configured.replace(/,/g, '')) >= 0 ? String(Number(configured.replace(/,/g, ''))) : undefined
-        value = input ? `MAX(0,${excelCurrencyRound(`IF(${input}="",${literal ?? 'NA()'},${input})`)})` : 'NA()'
+        value = input ? `MAX(0,${excelCurrencyRound(`IF(${input}="",${literal ?? 'NA()'},${input})`, templateMoneyDigits(line, component))})` : 'NA()'
         if (!input) unavailable.set(component.code.toUpperCase(), 'Its editable input column was not selected; no employee amount was invented.')
-        if (line.roundingMode?.trim()) { value = 'NA()'; unavailable.set(component.code.toUpperCase(), 'Its input has a rounding override that needs native payroll calculation. Check it in the payroll simulator.') }
+        if (line.roundingMode?.trim() && !['TemplateRupee', 'TemplatePaise'].includes(line.roundingMode)) { value = 'NA()'; unavailable.set(component.code.toUpperCase(), 'Its input has a rounding override that needs native payroll calculation. Check it in the payroll simulator.') }
         if (calculation?.calculationType === 'Daily Rate' || selectedInput.get(`SALARY_INPUT:${id}`)?.description === 'Daily rate') {
           value = 'NA()'; unavailable.set(component.code.toUpperCase(), 'A daily rate needs payroll days to become a monthly amount. Check it in the payroll simulator.')
         }
@@ -123,7 +123,7 @@ function formulaPreview(template: Structure, components: Component[], fields: Bu
     let result = 'NA()'
     try {
       if (!model.component?.active || !model.calculation) throw Error('The configured component master is missing or inactive. Review the saved template.')
-      if (model.line.roundingMode?.trim()) throw Error('This component has a rounding override that needs native payroll calculation. Check it in the payroll simulator.')
+      if (model.line.roundingMode?.trim() && !['TemplateRupee', 'TemplatePaise'].includes(model.line.roundingMode)) throw Error('This component has a rounding override that needs native payroll calculation. Check it in the payroll simulator.')
       if (model.calculation.calculationType === 'Slab Based') throw Error('This slab needs native payroll context. Check it in the payroll simulator.')
       if (/\b(?:PAYROLL_DAYS|TOTAL_DAYS|WORKING_DAYS|PRESENT_DAYS|PAYABLE_DAYS|LOP_DAYS|GROSS|GROSS_EARNED|EARNED_EARNINGS_BEFORE_THIS|[A-Z_][A-Z0-9_]*_EARNED|LOCATION_[A-Z0-9_]+)\b/i.test(source))
         throw Error('Attendance, earned wages or location context is unavailable in Employee Master. Check this rule in the payroll simulator.')
@@ -141,7 +141,7 @@ function formulaPreview(template: Structure, components: Component[], fields: Bu
     const assignment = ref('SalaryTemplateId')
     const empty = material.length ? `NOT(OR(${material.map(cell => `LEN(${cell}&"")>0`).join(',')}))` : 'TRUE'
     const guard = [empty, ...(assignment ? [`AND((${assignment}&"")<>"",(${assignment}&"")<>"${template.id}")`] : [])]
-    const formula = `IF(OR(${guard.join(',')}),"",MAX(0,${excelCurrencyRound(result)}))`
+    const formula = `IF(OR(${guard.join(',')}),"",MAX(0,${excelCurrencyRound(result, model.component && templateMoneyDigits(model.line, model.component))}))`
     if (formula.length > 8192) { warnings.set(model.id, 'This formula exceeds Excel’s supported formula length. Check it in the payroll simulator.'); return `IF(OR(${guard.join(',')}),"",NA())` }
     return formula
   }

@@ -37,7 +37,16 @@ public static class InternalInterviewEndpoints
             var result = await speech.SendAsync(id, "transcribe", content, access.Session.Configuration.Language, ct);
             var fresh = await CandidateAccess(id, repository, links, context);
             InternalInterviewPolicy.RequireOpen(fresh.Context, fresh.Session, DateTime.UtcNow);
-            return Results.Ok(new { text = InternalInterviewSpeechService.ParseTranscript(result), draft = true, message = "Review/edit this transcript, then submit your answer." });
+            var text = InternalInterviewSpeechService.ParseTranscript(result);
+            var audioReceipt = links.VoiceReceipt(fresh, questionId, content.Headers.ContentType.MediaType!, bytes);
+            return Results.Ok(new { text, draft = true, audioReceipt, message = "Review/edit this transcript, then submit your answer." });
+        });
+        candidate.MapPost("/{id:long}/speech/answer/{questionId:long}", async (long id, long questionId, InternalInterviewRepository repository,
+            InternalInterviewLinks links, HttpContext context, CancellationToken ct) =>
+        {
+            var access = await CandidateAccess(id, repository, links, context);
+            var (input, clips) = await links.ReadVoiceAnswerAsync(context.Request, access, questionId, ct);
+            return Results.Ok(await repository.AddVoiceAnswerAsync(access, input, clips, ct));
         });
         candidate.MapPost("/{id:long}/speech/clarify/{eventId:long}", async (long id, long eventId, InternalInterviewRepository repository,
             InternalInterviewLinks links, InternalInterviewSpeechService speech, InternalInterviewAiService ai, HttpContext context, CancellationToken ct) =>
@@ -143,7 +152,7 @@ public static class InternalInterviewEndpoints
         admin.MapPost("/{id:long}/ai-retry", async (long id, InternalInterviewRepository repository, HttpContext context) =>
         { await repository.RetryAiAsync(id, User(context)); return Results.Ok(new { message = "AI retry requested. Saved evidence and hiring result are unchanged." }); });
         admin.MapGet("/{id:long}/recordings", async (long id, InternalInterviewRepository repository, HttpContext context) =>
-            Results.Ok((await repository.RecordingsAsync(await repository.AccessAsync(id, User(context)))).Select(r => new { r.Id, r.InterviewId, r.Status, r.ContentType, r.SizeBytes, r.StartedAtUtc, r.EndedAtUtc })));
+            Results.Ok((await repository.RecordingsAsync(await repository.AccessAsync(id, User(context)))).Select(r => new { r.Id, r.InterviewId, r.AnswerEventId, r.ClipIndex, r.Status, r.ContentType, r.SizeBytes, r.StartedAtUtc, r.EndedAtUtc })));
         admin.MapPost("/{id:long}/recordings/{recordingId}/playback-ticket", async (long id, string recordingId,
             InternalInterviewRepository repository, InternalInterviewLinks links, HttpContext context) =>
         {
@@ -255,6 +264,7 @@ public sealed class InternalInterviewFilter(IConfiguration configuration) : IEnd
     public async ValueTask<object?> InvokeAsync(EndpointFilterInvocationContext context, EndpointFilterDelegate next)
     {
         context.HttpContext.Response.Headers.CacheControl = "no-store";
+        context.HttpContext.Response.Headers.XContentTypeOptions = "nosniff";
         context.HttpContext.Response.Headers["Referrer-Policy"] = "no-referrer";
         if (!configuration.GetValue("InternalInterviews:Enabled", false))
             return Results.Json(new { error = "Internal interviews are not enabled on this API." }, statusCode: 503);

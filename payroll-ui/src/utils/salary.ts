@@ -1,9 +1,9 @@
-import { isBirthdayAllowance, supportsProRata } from './salaryTemplateInput'
+import { isBirthdayAllowance, supportsProRata, templateMoneyDigits } from './salaryTemplateInput'
 import { employeeSkillValues, usesPfInput, usesWageRate } from './employeeSkillFormula'
 import type { Component, Structure } from '../types/payroll'
 import { evaluatePayrollFormula, roundPayroll } from './payrollFormula'
 
-export const money = (value: number | undefined) => `Rs ${Math.round(value || 0).toLocaleString('en-IN')}`
+export const money = (value: number | undefined) => `Rs ${(value || 0).toLocaleString('en-IN', { maximumFractionDigits: 2 })}`
 export const percent = (value: number | undefined) => value === undefined || value === null ? '-' : `${value > 0 ? '+' : ''}${value}%`
 export type SalaryCalculationContext = { employeeProRata?: Record<string, boolean>; skillCategory?: string; wageRate?: number | null; designation?: string; employmentType?: string; payrollDays?: number; payableDays?: number; presentDays?: number; allowPayableAbovePayrollDays?: boolean; birthdayMonthEligible?: number | null; pfIncluded?: number; pfMonthlyCeiling?: number | null; dobMonth?: number | null; payrollMonth?: number | null; birthdayAllowanceIncluded?: boolean }
 export type SalaryCalculationRow = { line: Structure['lines'][number]; component: Component; monthly: number; annual: number; earned?: number; source?: string; calculationType?: string; proRata?: boolean; error?: string; dailyRate?: number; units?: number; pfBased?: boolean; categoryBased?: boolean; birthdayBased?: boolean }
@@ -162,7 +162,9 @@ function salaryAtGross(ctc: number, components: Component[], salaryStructure: St
     byCode.EARNED_EARNINGS_BEFORE_THIS = byCode.GROSS_EARNED
     byCode.MONTHLY_EARNINGS_BEFORE_THIS = byCode.EARNINGS_BEFORE_THIS
     const source = sourceFor(line, component)
-    let monthly = 0
+    const digits = precision > 2 ? undefined : templateMoneyDigits(line, component)
+    const postAmount = (value: number) => roundPayroll(value, digits ?? precision, digits != null)
+    let monthly = 0, raw = 0
     const calcType = normalizeCalculationType(lineCalculationType(line, component))
     let error: string | undefined
     let dailyRate: number | undefined
@@ -195,12 +197,16 @@ function salaryAtGross(ctc: number, components: Component[], salaryStructure: St
     if (calcType !== 'Daily Rate' && canOverrideSalaryComponent(component) && overrides[String(component.id)] !== undefined) monthly = numberFrom(overrides[String(component.id)])
     if (isBirthdayAllowance(component, line) && (context.birthdayAllowanceIncluded === false
       || /\bDOB_MONTH\b/i.test(source) && (!context.dobMonth || !context.payrollMonth))) monthly = 0
-    monthly = Math.max(0, roundPayroll(monthly, precision))
+    raw = Math.max(0, monthly)
+    monthly = postAmount(raw)
     } catch (exception) { error = exception instanceof Error ? exception.message : 'Invalid salary calculation.'; monthly = Number.NaN }
     const proRataText = (line.proRataOverride || '').toLowerCase()
     const employeeChoice = context.employeeProRata && supportsProRata(component, line) ? context.employeeProRata[component.id] : undefined
     const proRata = employeeChoice ?? (calcType === 'Daily Rate' ? false : proRataText === 'true' || proRataText === 'yes' ? true : proRataText === 'false' || proRataText === 'no' ? false : component.proRata)
-    const earned = error ? Number.NaN : employeeChoice === false && payableDays === 0 ? 0 : dailyRate !== undefined ? roundPayroll(dailyRate * payableDays, precision) : proRata ? roundPayroll(monthly * payableDays / payrollDays, precision) : monthly
+    const prorationBase = digits == null ? monthly : raw
+    const earned = error ? Number.NaN : employeeChoice === false && payableDays === 0 ? 0
+      : dailyRate !== undefined ? postAmount(dailyRate * payableDays)
+      : proRata ? postAmount(prorationBase * payableDays / payrollDays) : monthly
     values[component.id] = String(monthly)
     earnedValues[component.id] = String(earned)
     const operands = calcType === 'Formula' ? (source.toUpperCase().match(/\b[A-Z_][A-Z0-9_]*\b/g) ?? [])

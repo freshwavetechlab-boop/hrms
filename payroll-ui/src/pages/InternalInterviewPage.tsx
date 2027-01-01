@@ -471,7 +471,9 @@ function InterviewSessionScreen({ candidate }: { candidate: boolean }) {
             <p>Your preview is private. Enabled devices go live on entry. Focus, visibility, fullscreen, copy/paste, device and connection events may be logged for human review. Clipboard contents stay private. Events never decide your application.</p>
             {view.configuration.mode !== 'Human' && <p>When prompted for guided questions, you’ll need a camera and your entire screen. Keep this tab visible and this window in focus. The fourth tab switch, window focus loss or minimization ends the room after three warnings.</p>}
             <label className="fm-consent"><input type="checkbox" checked={browserNotice} onChange={e => { setBrowserNotice(e.target.checked); if (!e.target.checked) resetPreview() }}/><span>I’ve read the privacy and browser activity notice.</span></label>
-            {view.configuration.recordingEnabled && <label className="fm-consent"><input type="checkbox" checked={recordConsent} onChange={e => { setRecordConsent(e.target.checked); if (!e.target.checked) resetPreview() }}/><span>I agree to recording this room’s audio, camera and shared screens for authorized HR and panel replay.</span></label>}
+            {view.configuration.recordingEnabled && <label className="fm-consent"><input type="checkbox" checked={recordConsent} onChange={e => { setRecordConsent(e.target.checked); if (!e.target.checked) resetPreview() }}/><span>I agree to recording this room’s audio, camera and shared screens for authorized HR and panel replay.
+              {view.configuration.mode !== 'Human' && questionFormat !== 'MCQ' && view.configuration.transcriptionEnabled &&
+                ' “Submit with audio” also saves my original voice clips alongside my answer. Sending text only does not stop the room recording.'}</span></label>}
             {view.configuration.transcriptionEnabled && <label className="fm-consent"><input type="checkbox" checked={transcriptConsent} onChange={e => { setTranscriptConsent(e.target.checked); if (!e.target.checked) resetPreview() }}/><span>{view.configuration.roomTranscriptEnabled ? 'I agree to have this room transcribed by FrevSpeech and saved for authorized panel review. ' : ''}I consent to saving my submitted answers for review.{view.configuration.mode !== 'Human' && questionFormat !== 'MCQ' && ' FrevoPilot may send open-ended answers to the organization’s configured AI service for draft feedback.'}</span></label>}
             <small>Contact HR for an alternative if you do not consent.</small>
           </div>}
@@ -527,10 +529,14 @@ function InterviewSessionScreen({ candidate }: { candidate: boolean }) {
             void refresh()
           } }}
         interviewer={meetAi ? { view, candidate, client, events, busy, text, onText: setText,
-          submit: () => {
-            if (!candidate || !lastQuestion || answered) return
+          submit: (questionId, voice) => {
+            if (!candidate || !lastQuestion || lastQuestion.id !== questionId || answered) return
             const answer = choiceTurn ? selectedInterviewChoice(lastQuestion.options, text) : text.trim()
-            if (answer) void act(() => client.event('answer', answer, lastQuestion.id))
+            if (!answer) return
+            if (voice) {
+              if (choiceTurn || !view.transcriptionConsent || !view.recordingConsent || !view.configuration.recordingEnabled) return
+              void act(() => client.submitVoiceAnswer(answer, questionId, voice.clips, voice.eventKey))
+            } else void act(() => client.event('answer', answer, questionId))
           },
           retry: () => void act(() => client.retryAi()),
           takeControl: host ? () => void act(() => client.command('human', view.revision)) : undefined,

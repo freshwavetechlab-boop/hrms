@@ -129,7 +129,7 @@ public sealed partial class InternalInterviewRepository
                 await db.ExecuteAsync("UPDATE recruitment_internal_interview_sessions SET MediaState=@MediaState,MediaError='',UpdatedAtUtc=UTC_TIMESTAMP(6) WHERE InterviewId=@id AND MediaState='Closing'", new { id, session.MediaState });
                 if (session.MediaState == "Finalizing")
                 {
-                    await db.ExecuteAsync("UPDATE recruitment_internal_interview_recordings SET Status='Finalizing' WHERE InterviewId=@id AND Status IN ('Pending','Recording')", new { id });
+                    await db.ExecuteAsync("UPDATE recruitment_internal_interview_recordings SET Status='Finalizing' WHERE InterviewId=@id AND Id=@RoomId AND Status IN ('Pending','Recording')", new { id, session.RoomId });
                     return;
                 }
             }
@@ -144,11 +144,11 @@ public sealed partial class InternalInterviewRepository
                 session.MediaState = "Closed";
             }
             // Deleting an original interview cannot make its retained media publicly accessible.
-            // Purge only this interview's known opaque file after the room is confirmed closed.
+            // Purge the full-room video and all submitted answer clips, including follow-ups.
             if (session.RetainUntilUtc <= Now && session.MediaState is "None" or "Closed")
             {
-                var record = await db.QuerySingleOrDefaultAsync<InternalInterviewRecording>("SELECT * FROM recruitment_internal_interview_recordings WHERE InterviewId=@Id", new { Id = id });
-                if (record is not null) await media.DeleteAsync(record.StorageKey, ct);
+                var keys = await db.QueryAsync<string>("SELECT StorageKey FROM recruitment_internal_interview_recordings WHERE InterviewId=@Id", new { Id = id });
+                foreach (var key in keys) await media.DeleteAsync(key, ct);
                 await using var tx = await db.BeginTransactionAsync(ct);
                 await db.ExecuteAsync("DELETE FROM recruitment_internal_interview_events WHERE InterviewId=@Id; DELETE FROM recruitment_internal_interview_recordings WHERE InterviewId=@Id", new { Id = id }, tx);
                 await db.ExecuteAsync("UPDATE recruitment_internal_interview_sessions SET QuestionsJson='[]',MediaState='Purged',MediaError='',UpdatedAtUtc=UTC_TIMESTAMP(6) WHERE InterviewId=@Id", new { Id = id }, tx);

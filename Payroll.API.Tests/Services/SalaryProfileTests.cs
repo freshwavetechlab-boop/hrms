@@ -71,6 +71,19 @@ public sealed class SalaryProfileTests
             Snapshot = new("Template", 42, "", 0, [basic, recovery], [new("1"),new("2")]) };
     }
 
+    [Fact]
+    public void WeightedProfilesRoundOnceAfterCombiningPayableShares()
+    {
+        var request = Scenario(November());
+        var snapshot = request.Snapshot!;
+        snapshot.Lines[0] = new("1", Formula: "IF(MONTHLY_CTC < 40000, 300.49, 301.49)", RoundingMode: "TemplateRupee");
+        snapshot.Lines[1] = new("2", RoundingMode: "TemplateRupee");
+        var result = SimulateTemplate(request);
+        Assert.True(result.Complete, string.Join(" / ", result.Issues.Select(i => i.Message)));
+        Assert.Equal(301m, result.Gross);
+        Assert.Equal(101m, result.Net);
+    }
+
     [Theory]
     [InlineData(30, 30, 40000)]
     [InlineData(15, 30, 20000)]

@@ -154,6 +154,8 @@ public sealed class InternalInterviewRecording
 {
     public string Id { get; set; } = "";
     public long InterviewId { get; set; }
+    public long? AnswerEventId { get; set; }
+    public int? ClipIndex { get; set; }
     public string Status { get; set; } = "Pending";
     public string StorageKey { get; set; } = "";
     public string ContentType { get; set; } = "video/mp4";

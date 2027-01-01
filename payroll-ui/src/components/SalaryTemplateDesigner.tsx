@@ -4,7 +4,7 @@ import { Alert, Button, Checkbox, Dropdown, Input, Segmented, Select, Switch } f
 import type { TableRowSelection } from 'antd/es/table/interface'
 import RecruitmentRecordList from './RecruitmentRecordList'
 import type { Client, Component, Employee, Structure, StructureLine, WorkLocation } from '../types/payroll'
-import { templatePfCapping } from '../utils/salaryTemplateInput'
+import { prepareTemplateDraft, templatePfCapping, templateRounding, withTemplateRounding } from '../utils/salaryTemplateInput'
 import type { LocationSalaryRulesDocument } from '../types/locationSalaryRules'
 import { getLocationSalaryRules } from '../services/locationSalaryRulesService'
 import { locationSalaryToken } from '../utils/locationSalaryRules'
@@ -164,6 +164,7 @@ export default function SalaryTemplateDesigner({ fixedClientId, initialClientId,
   const busy = saving || revisionLoading
 
   const lines = structure.lines
+  const roundingMode = templateRounding(structure)
   const existingBindings = locationRules?.clientId === clientId ? locationRules.bindings.filter(binding => binding.templateId === String(structure.id)) : []
   const declaredLocationTokens = new Set((locationRules?.clientId === clientId ? locationRules.rules : []).filter(rule => rule.active && rule.value != null && rule.calculationType !== 'Formula' && existingBindings.some(binding => binding.componentId === rule.componentId && binding.source === 'LocationRule')).flatMap(rule => {
     const component = components.find(item => item.active && String(item.id) === rule.componentId)
@@ -244,14 +245,14 @@ export default function SalaryTemplateDesigner({ fixedClientId, initialClientId,
   const add = (id: string) => {
     const component = componentById.get(id)
     if (component && !lines.some(line => String(line.componentId) === id)) {
-      const nextLine: StructureLine = { componentId: id, value: '0', calculationType: component.calculationType === 'Daily Rate' ? 'Daily Rate' : 'Fixed Amount' }
+      const nextLine: StructureLine = { componentId: id, roundingMode, value: '0', calculationType: component.calculationType === 'Daily Rate' ? 'Daily Rate' : 'Fixed Amount' }
       setStructure({ ...structure, lines: [...lines, nextLine] })
       setSelectedLineId(id)
     }
   }
   const remove = (id: string) => {
     const next = lines.filter(line => String(line.componentId) !== String(id))
-    setStructure({ ...structure, lines: next })
+    setStructure({ ...structure, draftRounding: roundingMode, lines: next })
     if (selectedLineId === id) setSelectedLineId(next[0]?.componentId ?? '')
   }
   const moveTo = (sourceId: string, targetId: string) => setStructure({ ...structure, lines: moveSalaryTemplateLine(lines, sourceId, targetId) })
@@ -277,7 +278,7 @@ export default function SalaryTemplateDesigner({ fixedClientId, initialClientId,
   const applyGeneratedFormula = () => {
     if (!selectedLine) return
     if (formulaMode === 'default') {
-      updateLine(selectedLine.componentId, { calculationType: '', formula: '', value: selectedComponent?.formula || selectedComponent?.value || '', baseComponent: '', proRataOverride: '', roundingMode: '' })
+      updateLine(selectedLine.componentId, { calculationType: '', formula: '', value: selectedComponent?.formula || selectedComponent?.value || '', baseComponent: '', proRataOverride: '' })
       return
     }
     if (formulaMode === 'fixed') {
@@ -360,7 +361,7 @@ export default function SalaryTemplateDesigner({ fixedClientId, initialClientId,
     setOpenedTemplateId('')
     resetDialogs()
     if (hasUnsavedChanges) {
-      setStructure({ ...structure, id: 0 })
+      setStructure(prepareTemplateDraft({ ...structure, id: 0 }))
       setEditorIntent('new')
       setView('Designer')
     } else {
@@ -384,8 +385,9 @@ export default function SalaryTemplateDesigner({ fixedClientId, initialClientId,
     if (busy) return
     if (openedTemplateId === String(row.id) && editorReady && (view === 'Designer' || hasUnsavedChanges)) { setView('Designer'); return }
     if (!canLeaveEditor()) return
-    const next = templateForClient(row, clientId)
-    if (!next) return
+    const scoped = templateForClient(row, clientId)
+    if (!scoped) return
+    const next = prepareTemplateDraft(scoped)
     clearExtractedDraft()
     editorBaseline.current = next
     setStructure(next)
@@ -423,8 +425,9 @@ export default function SalaryTemplateDesigner({ fixedClientId, initialClientId,
     }
     if (view !== 'Designer' || editorIntent === 'new' || openedTemplateId || !clientId) return
     const row = preferredSalaryTemplate(templates, clientId, rememberedTemplateId)
-    const next = row && templateForClient(row, clientId)
-    if (!row || !next) return
+    const scoped = row && templateForClient(row, clientId)
+    if (!row || !scoped) return
+    const next = prepareTemplateDraft(scoped)
     editorBaseline.current = next
     setStructure(next); setOpenedTemplateId(String(row.id)); setSelectedLineId('')
     void loadSavedRevision(next)
@@ -470,7 +473,7 @@ export default function SalaryTemplateDesigner({ fixedClientId, initialClientId,
     resetDialogs(); setDraftComponents(draft.newComponents); setExtractedScenario(draft.sourceScenario)
     clearSavedRevision()
     editorBaseline.current = newDraft(clientId)
-    setStructure({ ...draft.structure, pfCappingEnabled: true }); setOpenedTemplateId(''); setEditorIntent('new'); setView('Designer')
+    setStructure(withTemplateRounding({ ...draft.structure, pfCappingEnabled: true }, true)); setOpenedTemplateId(''); setEditorIntent('new'); setView('Designer')
   }
   const reviewBaseline = assignmentPrompt?.expected
   return <section className="salary-template-workspace recruitment-viewport">
@@ -554,6 +557,12 @@ export default function SalaryTemplateDesigner({ fixedClientId, initialClientId,
             <span>PF Capping</span>
             <Switch aria-label="PF Capping" checkedChildren="ON" unCheckedChildren="OFF" checked={pfCapping} disabled={busy}
               onChange={checked => setStructure({ ...structure, pfCappingEnabled: checked })} />
+          </div>
+          <div className="salary-pf-toggle salary-rounding-toggle">
+            <span>Rounding</span>
+            <SalaryFieldHelp label="Salary rounding" text="ON rounds each monthly and earned amount to the nearest rupee. OFF keeps paise. Formula rounding and specific statutory rules still apply." example="ON gives ₹66 for ₹65.50 and ₹65 for ₹65.40. OFF keeps ₹65.50 and ₹65.40." />
+            <Switch aria-label="Salary rounding" checkedChildren="ON" unCheckedChildren="OFF" checked={roundingMode === 'TemplateRupee'} disabled={busy}
+              onChange={checked => setStructure(withTemplateRounding(structure, checked))} />
           </div>
           <span className={`salary-template-edit-state${hasUnsavedChanges ? ' is-dirty' : ''}`}>{hasUnsavedChanges ? 'Unsaved changes' : structure.id ? 'Saved template' : 'New client template'}</span>
           <Checkbox disabled={busy} checked={structure.active} onChange={event => setStructure({ ...structure, active: event.target.checked })}>Active</Checkbox>

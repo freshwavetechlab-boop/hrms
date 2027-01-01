@@ -155,6 +155,7 @@ public partial class SettingsRepository
             || draft.Lines.Any(line => line is null || string.IsNullOrWhiteSpace(line.ComponentId))
             || draft.Lines.Select(line => line.ComponentId).Distinct(StringComparer.Ordinal).Count() != draft.Lines.Count)
             throw new InvalidOperationException("Name the template and select up to 100 distinct saved components.");
+        ValidateTemplateRounding(draft.Lines);
         return ParseTemplateAnnualCtc(draft.AnnualCtc);
     }
 

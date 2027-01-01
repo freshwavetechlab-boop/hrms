@@ -30,10 +30,18 @@ public sealed class InternalInterviewMediaStore(IConfiguration configuration, At
     private string SafeKey(string key)
     {
         ValidateRoot();
-        Require(key.EndsWith(".mp4", StringComparison.Ordinal) && Guid.TryParseExact(key[..^4], "N", out _), "Invalid recording identifier.");
+        Require(key.Length is 36 or 37 && key[32..] is ".mp4" or ".m4a" or ".webm" or ".ogg" or ".wav"
+            && Guid.TryParseExact(key[..32], "N", out _), "Invalid recording identifier.");
         var file = new FileInfo(Path.Combine(Options.RecordingDirectory, key));
         Require(file.LinkTarget is null, "Recording symlinks are not permitted.", 403);
         return key;
+    }
+    internal async Task WriteClipAsync(InterviewVoiceClip clip, CancellationToken ct)
+    {
+        using var stream = new MemoryStream(clip.Audio, writable: false);
+        var submitted = new DateTimeOffset(clip.TranscribedAtUtc, TimeSpan.Zero);
+        await ImportAsync(clip.StorageKey, stream,
+            new(clip.Audio.Length, Convert.ToHexString(SHA256.HashData(clip.Audio)), submitted, submitted), ct);
     }
     internal async Task ImportAsync(string key, Stream source, MeetingRecording expected, CancellationToken ct)
     {

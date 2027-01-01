@@ -12,7 +12,8 @@ const fixture = `
     import { createRoot } from 'react-dom/client'
     import Interviewer from '/src/components/FrevMeetInterviewer.tsx'
     import '/src/components/FrevMeet.css'
-    const qa = window.qa = { played: [], clips: [], submitted: [], micRequests: 0, observing: false }
+    const qa = window.qa = { played: [], clips: [], submitted: [], attempts: [], micRequests: 0, observing: false }
+    const originals = []
     navigator.mediaDevices.getUserMedia = async () => { qa.micRequests++; throw Error('Reuse the meeting track') }
     const context = new AudioContext()
     const output = context.createMediaStreamDestination()
@@ -35,23 +36,33 @@ const fixture = `
     }
     const client = {
       async speak(id) { return new Blob([String(id)]) },
+      async clarify() { return 'Describe a project.' },
       async transcribe(id, clip) {
         qa.clips.push({ id, size: clip.size })
-        return { text: 'My draft' }
+        originals.push(clip)
+        return { text: qa.words || 'My draft', audioReceipt: qa.noReceipt ? undefined : 'clip-' + originals.length }
       },
     }
     const view = { speechEnabled: location.hash !== '#disabled', transcriptionConsent: location.hash !== '#no-consent',
-      configuration: { language: 'en', answerSeconds: 120, maxQuestions: 2, questionFormat: 'Mixed' } }
+      configuration: { recordingEnabled: location.hash === '#record', language: 'en', answerSeconds: 120, maxQuestions: 2, questionFormat: 'Mixed' } }
     const first = { id: 11, kind: 'question', actor: 'ai-assistant', text: 'What did you build?' }
     const second = { id: 12, kind: 'question', actor: 'ai-assistant', text: 'Pick a colour.',
       questionType: 'MCQ', options: ['Blue', 'Green', 'Gold', 'White'] }
     function Fixture() {
       const [text, onText] = React.useState('')
       const [events, setEvents] = React.useState([first])
+      const [recordingConsent, consent] = React.useState(true)
+      qa.consent = consent
+      qa.followUp = () => { onText(''); setEvents([first, { ...first, id: 13, text: 'How?', questionEventId: 11 }]) }
       return React.createElement(Interviewer, {
-        view, events, text, onText, media, client, candidate: true, muted: false, blocked: false,
+        view: { ...view, recordingConsent }, events, text, onText, media, client, candidate: true, muted: false, blocked: false,
         busy: false, speaking: true, enableMicrophone: async () => { qa.micRequests++; return false },
-        submit() { qa.submitted.push(text); onText(''); setEvents([first, second]) },
+        submit(id, voice) {
+          qa.attempts.push({ id, key: voice?.eventKey, clips: voice?.clips.map(c =>
+            ({ receipt: c.receipt, original: originals.indexOf(c.audio) + 1 })) })
+          if (qa.fail) return
+          qa.submitted.push(text); onText(''); setEvents([first, second])
+        },
       })
     }
     createRoot(document.getElementById('root')).render(React.createElement(Fixture))
@@ -125,6 +136,7 @@ test('AI candidate can dictate on the first turn, cancel, review and submit befo
   await button('Submit answer').click()
   await page.getByRole('radio').first().waitFor()
   assert.deepEqual(await page.evaluate(() => window.qa.submitted), ['My reviewed answer'])
+  assert.equal(await page.evaluate(() => window.qa.attempts[0].clips), undefined)
   assert.equal(await page.getByRole('radio').count(), 4)
   assert.equal(await start.count(), 0)
   assert.equal(await stop.count(), 0)
@@ -142,4 +154,62 @@ test('AI candidate can dictate on the first turn, cancel, review and submit befo
     assert.deepEqual(await page.evaluate(() => window.qa.submitted), ['Typed answer'])
     assert.deepEqual(await page.evaluate(() => window.qa.played), [])
   }
+
+  const dictate = async () => {
+    await button((await answer.inputValue()).trim() ? 'Add more' : 'Start talking').click()
+    await stop.waitFor()
+    await page.waitForFunction(() => window.qa.hasAudio())
+    await stop.click()
+    await page.waitForFunction(() => !document.querySelector('#fm-turn-text').readOnly)
+  }
+  const submitAudio = button('Submit with audio')
+  const attachment = page.getByRole('checkbox', { name: /Attach .* original voice clip/ })
+  await page.goto(origin + 'turn.html?mode=record#record')
+  await start.waitFor()
+  await page.evaluate(() => { window.qa.words = 'Please explain this differently' })
+  await dictate()
+  await button('Back to question').waitFor()
+  assert.equal(await answer.inputValue(), '')
+  await page.evaluate(() => { window.qa.words = '' })
+  await dictate()
+  await button('Clear').click()
+  await dictate()
+  await answer.fill('  ')
+  await dictate()
+  await page.evaluate(() => window.qa.followUp())
+  await start.waitFor()
+  await dictate()
+  await dictate()
+  await answer.fill('Reviewed answer')
+  assert.equal(await attachment.getAttribute('aria-label'), 'Attach 2 original voice clips')
+  assert.ok(await attachment.isChecked())
+  assert.deepEqual(await page.evaluate(() => window.qa.attempts), [])
+  await page.locator('#root').evaluate(root => { root.style.cssText = 'width:330px;height:376px' })
+  assert.ok(await visibleWithoutScroll(submitAudio))
+  assert.ok(await visibleWithoutScroll(attachment))
+  await page.evaluate(() => { window.qa.fail = true })
+  await submitAudio.click()
+  await page.evaluate(() => { window.qa.fail = false })
+  await submitAudio.click()
+  const attempts = await page.evaluate(() => window.qa.attempts)
+  assert.ok(attempts[0].key)
+  assert.equal(attempts[0].id, 13)
+  assert.deepEqual(attempts[0].clips, [{ receipt: 'clip-5', original: 5 }, { receipt: 'clip-6', original: 6 }])
+  assert.deepEqual(attempts[0], attempts[1])
+  assert.deepEqual(await page.evaluate(() => window.qa.submitted), ['Reviewed answer'])
+
+  await page.goto(origin + 'turn.html?mode=text#record')
+  await dictate()
+  await page.evaluate(() => window.qa.consent(false))
+  await button('Submit answer').waitFor()
+  await dictate()
+  assert.equal(await attachment.count(), 0)
+  await page.evaluate(() => { window.qa.noReceipt = true; window.qa.consent(true) })
+  await dictate()
+  assert.equal(await attachment.count(), 0)
+  await page.evaluate(() => { window.qa.noReceipt = false })
+  await dictate()
+  await attachment.uncheck()
+  await button('Submit text only').click()
+  assert.equal(await page.evaluate(() => window.qa.attempts[0].clips), undefined)
 })

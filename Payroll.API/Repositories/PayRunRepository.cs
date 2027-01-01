@@ -1517,7 +1517,7 @@ WHERE Id=@Id AND ClientId=@ClientId AND TravelAdvanceId IS NULL AND Status != 'A
             var line = structure.Lines.First(l => l.ComponentId == rule.ComponentId);
             var component = components.First(c => c.Id == rule.ComponentId);
             return ParsePfFormula(ComponentFormula(line, component)) is { } parsed
-                ? rule with { MonthlyWageCeiling = TemplatePfCeiling(enabled, parsed.Cap, rule.GlobalWageCeiling ?? rule.MonthlyWageCeiling), RoundToDigits = parsed.Digits }
+                ? rule with { MonthlyWageCeiling = TemplatePfCeiling(enabled, parsed.Cap, rule.GlobalWageCeiling ?? rule.MonthlyWageCeiling), RoundToDigits = parsed.Digits ?? TemplateDigits(MoneyPrecision(line, component)) }
                 : enabled == false ? rule with { MonthlyWageCeiling = null } : rule;
         }
         return period with { Versions = period.Versions.Select(version => version with
@@ -1532,11 +1532,11 @@ WHERE Id=@Id AND ClientId=@ClientId AND TravelAdvanceId IS NULL AND Status != 'A
         var components = snapshot.Components.Select(c => new PayrollComponent(c.Id, c.Code, c.Code, c.Category, c.ComponentRole, c.StatutoryType,
             c.CalculationType, c.Value, c.Formula, c.BaseComponent, c.ProRata, c.Active, c.Priority, c.PayType, c.Taxable)).ToList();
         var structure = new SalaryStructureSetup("draft-review", snapshot.ClientId.ToString(CultureInfo.InvariantCulture), snapshot.AnnualCtc.ToString(CultureInfo.InvariantCulture),
-            snapshot.Lines.Select(l => new SalaryStructureLine(l.ComponentId, l.Value, l.CalculationType, l.Formula, l.BaseComponent, l.ProRataOverride, "")).ToList(), true);
+            snapshot.Lines.Select(l => new SalaryStructureLine(l.ComponentId, l.Value, l.CalculationType, l.Formula, l.BaseComponent, l.ProRataOverride, l.RoundingMode ?? "")).ToList(), true);
         // Same arithmetic as payroll, without employees, persisted results, tax projection or dated PF policy application.
         return CalculateStructureLines(components, structure, decimal.Round(snapshot.AnnualCtc / 12m, 2), payrollDays, payableDays, payableDays)
             .Select(r => new PayrollReviewAmount(r.Component.Code, r.Component.Category, r.Monthly,
-                r.DailyRate is decimal rate ? decimal.Round(rate * payableDays, 2) : r.Component.ProRata ? decimal.Round(r.Monthly * payableDays / payrollDays, 2) : r.Monthly)).ToList();
+                r.EarnedOverride ?? (r.DailyRate is decimal rate ? decimal.Round(rate * payableDays, 2) : r.Component.ProRata ? decimal.Round(r.Monthly * payableDays / payrollDays, 2) : r.Monthly))).ToList();
     }
 
     private static bool IsPfContribution(PayrollComponent component) =>
@@ -1881,7 +1881,10 @@ WHERE Id=@Id AND ClientId=@ClientId AND TravelAdvanceId IS NULL AND Status != 'A
                 effectiveComponent = effectiveComponent with { ProRata = false, CalculationType = "Fixed Amount", Formula = "0", Value = "0" };
             }
             var raw = monthly;
-            monthly = Math.Max(0, decimal.Round(monthly, grossBasis.Precision));
+            // A published policy snapshot or reviewed amount has already been settled.
+            var precision = pfSnapshot is not null || reviewedPtLine || policyEsic
+                ? TemplatePrecision.Legacy : MoneyPrecision(line, component);
+            monthly = Math.Max(0, PostAmount(raw, precision, grossBasis));
             values[component.Id] = monthly;
             values[component.Code] = monthly;
             var reference = !forceZero && !reviewedSourceZero && monthlyPf?.TryGetValue(component.Id, out var projected) == true
@@ -1889,12 +1892,21 @@ WHERE Id=@Id AND ClientId=@ClientId AND TravelAdvanceId IS NULL AND Status != 'A
             values[$"{component.Id}_MONTHLY"] = reference;
             values[$"{component.Code}_MONTHLY"] = reference;
             var unpaid = line.EmployeeProration == false && payableDays == 0;
-            var earned = unpaid ? 0 : dailyRate is decimal rateValue ? decimal.Round(rateValue * payableDays, grossBasis.Precision) : effectiveComponent.ProRata && payrollDays > 0 ? decimal.Round(monthly * payableDays / payrollDays, grossBasis.Precision) : monthly;
+            // Prorate the original result once. Rounding a monthly amount before
+            // multiplying by attendance can move earned pay across a midpoint.
+            var prorationBase = precision == TemplatePrecision.Legacy ? monthly : Math.Max(0, raw);
+            var rawEarned = unpaid ? 0 : dailyRate is decimal rateValue ? rateValue * payableDays
+                : effectiveComponent.ProRata && payrollDays > 0 ? prorationBase * payableDays / payrollDays : raw;
+            var earned = Math.Max(0, PostAmount(rawEarned, precision, grossBasis));
             values[$"{component.Id}_EARNED"] = earned;
             values[$"{component.Code}_EARNED"] = earned;
             rows.Add(new CalculatedPayrollComponent(effectiveComponent, monthly, pfSnapshot, dailyRate,
-                EarnedOverride: unpaid || grossBasis.Precision > 2 ? earned : null,
-                EsicCovered: policyEsic && !forceZero ? esicRule!.IsCovered(values, payrollDays) : null));
+                EarnedOverride: unpaid || grossBasis.Precision > 2 || precision != TemplatePrecision.Legacy ? earned : null,
+                EsicCovered: policyEsic && !forceZero ? esicRule!.IsCovered(values, payrollDays) : null)
+            {
+                Precision = precision,
+                BeforeRounding = precision == TemplatePrecision.Legacy ? null : Math.Max(0, rawEarned)
+            });
             if (trace is not null) trace.Add(CreateSimulationTrace(effectiveComponent, reviewedPtLine || reviewedSourceZero ? effectiveComponent.Formula : formula, raw, monthly, earned, dailyRate, payableDays, pfSnapshot is not null, !policyEsic && overrides?.ContainsKey(component.Id) == true, traceInputs!) with
             {
                 Source = birthdaySuppressed ? (birthday.Disabled ? "Birthday allowance is off in Salary Profile" : "Birthday allowance needs a valid DOB and payroll month")
@@ -1904,8 +1916,9 @@ WHERE Id=@Id AND ClientId=@ClientId AND TravelAdvanceId IS NULL AND Status != 'A
                 // Observational trace only: retain the actual input to the earned currency-rounding stage.
                 NamedOperands = namedInputs,
                 EmployeeProRata = line.EmployeeProration,
-                UnroundedEarned = unpaid ? 0 : dailyRate is decimal tracedRate ? tracedRate * payableDays
-                    : effectiveComponent.ProRata && payrollDays > 0 ? monthly * payableDays / payrollDays : raw
+                TemplateRoundingDigits = TemplateDigits(precision),
+                Rounding = pfSnapshot is not null ? "PF policy and template contribution rounding applied once." : RoundingDescription(precision),
+                UnroundedEarned = rawEarned
             });
         }
 
@@ -2186,7 +2199,11 @@ WHERE Id=@Id AND ClientId=@ClientId AND TravelAdvanceId IS NULL AND Status != 'A
     private sealed record ProfessionalTaxSetup(bool Enabled, string DefaultState, string Cycle, List<ProfessionalTaxSlab> Slabs);
     private sealed record ProfessionalTaxSlab(string State, decimal SalaryFrom, decimal? SalaryTo, decimal DeductionAmount, DateTime? EffectiveFrom, DateTime? EffectiveTo, string Gender, bool Active);
     private sealed record CalculatedPayrollComponent(PayrollComponent Component, decimal Monthly, PfComponentSnapshot? PfPolicy = null, decimal? DailyRate = null,
-        decimal? EarnedOverride = null, IReadOnlyList<PayrollLocationComponentPart>? LocationParts = null, bool? EsicCovered = null);
+        decimal? EarnedOverride = null, IReadOnlyList<PayrollLocationComponentPart>? LocationParts = null, bool? EsicCovered = null)
+    {
+        public TemplatePrecision Precision { get; init; }
+        public decimal? BeforeRounding { get; init; }
+    }
     private sealed record SeededPayrollDeduction(string Code, string Name, decimal Amount, string StatutoryType);
 
     private static async Task SaveEmployeeAsync(MySqlConnection connection, MySqlTransaction transaction, PayRunEmployee row)

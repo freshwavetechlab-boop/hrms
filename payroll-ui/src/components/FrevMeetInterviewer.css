@@ -115,12 +115,23 @@
 .fm-dictate .fm-voice-state i { width:7px; height:7px; border-radius:50%; background:#3388d2; }
 .fm-dictate .fm-voice-state:is(.idle,.listening) i { background:#00987e; }
 .fm-dictate .fm-voice-state.muted i { background:#bb5546; }
+.fm-dictate .fm-attach-audio {
+  display:inline-flex; align-items:center; gap:5px; margin:0; padding:5px 6px; min-height:34px;
+  cursor:pointer; font-size:12px; color:#43617e; border-radius:10px; background:#eff4fa;
+}
+.fm-dictate .fm-attach-audio:has(:checked) { color:#075caa; background:#e4f3ff; }
+.fm-attach-audio input { margin:0; width:16px; height:16px; accent-color:#0873ce; }
 .fm-draft .fm-draft-heading { margin:0; font-size:13px; }
 .fm-draft .fm-clear { flex:none; align-self:stretch; }
 .fm-draft textarea { display:block; min-width:0; box-sizing:border-box; height:clamp(72px,17cqh,136px); margin:0; resize:none; }
 .fm-draft textarea[readonly] { background:#f0f8ff; }
 .fm-turn .fm-draft footer { margin:0; }
 .fm-turn .fm-draft footer .fm-primary { font-size:15px; }
+@container (width < 310px) {
+  .fm-dictate:has(.fm-attach-audio) .pilot-mic-toggle { padding-right:6px; gap:6px; font-size:13px; }
+  .fm-dictate .fm-attach-audio { gap:4px; padding-inline:4px; }
+  .fm-attach-audio .fm-audio-kind { display:none; }
+}
 @container (height < 445px) {
   .fm-candidate-turn .fm-draft { padding:8px; gap:4px; margin-top:8px; }
   .fm-candidate-turn .fm-question-copy { margin:6px 0; }
@@ -136,6 +147,10 @@
   .fm-candidate-turn .fm-voice-bar button { min-height:30px; padding-block:4px; }
   .fm-turn .fm-draft textarea { height:48px; }
   .fm-turn .fm-draft footer .fm-primary { padding-block:5px; min-height:34px; font-size:14px; }
+}
+@container (height < 285px) {
+  .fm-candidate-turn:has(.fm-attach-audio) .fm-turn-label { position:absolute; clip-path:inset(50%); }
+  .fm-candidate-turn:has(.fm-attach-audio) .fm-question-copy { margin-top:0; }
 }
 @media (max-width:1200px) {
   .fm-call .iv-call-body:has(.fm-interviewer) .fm-rail { position:absolute; z-index:7; width:min(390px,100%); top:0; bottom:0; right:0; box-shadow:0 5px 24px #0003; }

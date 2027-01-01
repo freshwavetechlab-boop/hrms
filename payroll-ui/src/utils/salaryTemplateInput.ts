@@ -1,4 +1,29 @@
-import type { Component, Structure, StructureLine } from '../types/payroll'
+import type { Component, Structure, StructureLine, TemplateRounding } from '../types/payroll'
+
+// Empty drafts have no line to carry the choice yet. Once a component is added
+// the common setting lives in the versioned lines, including in saved reviews.
+export function templateRounding(template: Structure): TemplateRounding | undefined {
+  const mode = template.lines[0]?.roundingMode
+  if (mode === 'TemplateRupee' || mode === 'TemplatePaise') return mode
+  if (!template.lines.length) return template.draftRounding ?? (!template.id ? 'TemplateRupee' : undefined)
+}
+
+export function withTemplateRounding(template: Structure, enabled: boolean): Structure {
+  const roundingMode = enabled ? 'TemplateRupee' : 'TemplatePaise'
+  return { ...template, draftRounding: roundingMode, lines: template.lines.map(line => ({ ...line, roundingMode })) }
+}
+
+// Shared templates become new, client-owned drafts. Reflect the create
+// endpoint's default in the preview before the user saves a copy.
+export function prepareTemplateDraft(template: Structure): Structure {
+  return !template.id && template.lines.length && template.lines.every(line => !line.roundingMode?.trim())
+    ? withTemplateRounding(template, true) : template
+}
+
+export function templateMoneyDigits(line: StructureLine, component: Pick<Component, 'category' | 'code'>) {
+  if (!['Earning', 'Reimbursement', 'Deduction', 'Benefit'].includes(component.category) || component.code.toUpperCase() === 'HARDSHIP_RATE') return
+  return line.roundingMode === 'TemplateRupee' ? 0 : line.roundingMode === 'TemplatePaise' ? 2 : undefined
+}
 
 export const firstSalaryRuleText = (...values: (string | number | undefined)[]) =>
   values.map(value => String(value ?? '').trim()).find(Boolean) || ''

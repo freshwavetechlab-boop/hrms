@@ -4,9 +4,9 @@ import type { XlsxCell, XlsxSheet } from './xlsx'
 const letter = (index: number) => { let name = ''; for (let n = index + 1; n > 0; n = Math.floor((n - 1) / 26)) name = String.fromCharCode(65 + (n - 1) % 26) + name; return name }
 const earning = (line: SimulationLine) => ['Earning', 'Reimbursement'].includes(line.category)
 const sum = (cells: string[]) => cells.length ? `SUM(${cells.join(',')})` : '0'
-// Excel ROUND uses away-from-zero ties; currency stages in the engine use to-even.
+// Explicit template choices use Excel ROUND. Older templates use midpoint-to-even.
 // The small tie guard accounts for binary spreadsheet representation at a cent.
-export const excelCurrencyRound = (value: string) => `IF(ABS(ABS((${value})*100-ROUND((${value})*100,0))-0.5)<1E-10,ROUND((${value})*100/2,0)*2,ROUND((${value})*100,0))/100`
+export const excelCurrencyRound = (value: string, digits?: 0 | 2 | null) => digits != null ? `ROUND(${value},${digits})` : `IF(ABS(ABS((${value})*100-ROUND((${value})*100,0))-0.5)<1E-10,ROUND((${value})*100/2,0)*2,ROUND((${value})*100,0))/100`
 const formula = (text: string, value: number | string): XlsxCell => ({ formula: text, value, type: typeof value === 'number' ? 'number' : 'text', style: 'currency' })
 const input = (value: number | string): XlsxCell => ({ value, style: 'input' })
 const functions = new Set(['IF', 'IFERROR', 'AND', 'OR', 'SUM', 'MIN', 'MAX', 'ABS', 'ROUND', 'ROUNDUP', 'ROUNDDOWN', 'TRUE', 'FALSE'])
@@ -121,7 +121,7 @@ export function buildPayrollFormulaWorkbook(clientName: string, period: string, 
     ['Select a calculated cell, including PF, ESIC or net pay, to see its Excel formula in the formula bar.'],
     ['Engine net at download is a fixed comparison to the portal at export time. Changing this file does not save attendance or run payroll.'],
     ['Payroll formulas use the configured rules, employee overrides and approved regular adjustments. Employer contributions do not reduce net pay.'],
-    ['Currency stages preserve engine midpoint-to-even rounding. ROUND inside a configured rule retains Excel/native away-from-zero rounding.'],
+    ['Each component follows the salary template rounding setting. Older templates retain midpoint-to-even rounding.'],
     ['Client', 'Template', 'Component', 'Category', 'Calculation', 'Configured formula', 'Prorate', 'Amount source'],
   ]
   if (namedColumns.size) rules.splice(6, 0,
@@ -188,8 +188,10 @@ export function buildPayrollFormulaWorkbook(clientName: string, period: string, 
       else if (line.calculationType === 'Residual / Balancing' && !/SUM/i.test(line.formula)) expression = `MAX(0,${translatePayrollExcelFormula(line.baseComponent || 'MONTHLY_CTC', tokens)}-${tokens.EARNINGS_BEFORE_THIS})`
       else expression = translatePayrollExcelFormula(line.formula, tokens)
       if (expression != null) row[position] = formula(guarded(expression), line.raw)
-      row[position + 1] = formula(guarded(`MAX(0,${excelCurrencyRound(line.dailyRate != null ? `${rawCell}*${days}` : rawCell)})`), line.monthly)
-      row[position + 2] = formula(guarded(excelCurrencyRound(line.dailyRate != null ? `${rawCell}*${payable}` : line.proRata ? `${monthly}*${payable}/${days}` : line.employeeProRata === false ? `IF(${payable}>0,${monthly},0)` : monthly)), line.earned)
+      const digits = line.templateRoundingDigits
+      const prorationBase = digits == null ? monthly : `MAX(0,${rawCell})`
+      row[position + 1] = formula(guarded(`MAX(0,${excelCurrencyRound(line.dailyRate != null ? `${rawCell}*${days}` : rawCell, digits)})`), line.monthly)
+      row[position + 2] = formula(guarded(excelCurrencyRound(line.dailyRate != null ? `${rawCell}*${payable}` : line.proRata ? `${prorationBase}*${payable}/${days}` : line.employeeProRata === false ? `IF(${payable}>0,${monthly},0)` : monthly, digits)), line.earned)
       if (earning(line)) { monthlyEarnings.push(monthly); earnedEarnings.push(earned); if (line.payType === 'Fixed Pay') fixedEarnings.push(monthly) }
       else if (line.category === 'Deduction') deductions.push(earned)
       else if (line.category === 'Benefit') benefits.push(earned)

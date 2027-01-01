@@ -48,6 +48,7 @@ import './RecruitmentQPeople.css'
 const ResumeIntake = lazy(() => import('../RecruitmentResumeIntake'))
 const RecruitmentResumeDrawer = lazy(() => import('../RecruitmentResumeDrawer'))
 const RecruitmentQAtsReview = lazy(() => import('./RecruitmentQAtsReview'))
+const CandidateInterviewReview = lazy(() => import('../CandidateInterviewReview'))
 const RecruitmentQCandidateEdit = lazy(() => import('./RecruitmentQCandidateEdit'))
 
 export type RecruitmentQPeopleView = 'candidates' | 'pipeline' | 'interviews'
@@ -402,6 +403,9 @@ export default function RecruitmentQPeople({ clientId, clientName, testMeetings,
   const [schedule, setSchedule] = useState<{ row: Candidate; interview?: RecruitmentInterview; mode?: 'schedule' | 'decision' } | null>(null)
   const [feedbackInterview, setFeedbackInterview] = useState<RecruitmentInterview | null>(null)
   const [interviewDetails, setInterviewDetails] = useState<RecruitmentInterview | null>(null)
+  const [interviewReview, setInterviewReview] = useState<{
+    clientId: number; applicationId: number; candidateId: number; initialInterviewId?: number; initialRound?: RecruitmentInterview
+  }>()
   const [atsReview, setAtsReview] = useState<{ row: Candidate; mode: 'score' | 'review' } | null>(null)
   const [candidateEdit, setCandidateEdit] = useState<Candidate | null>(null)
   const [makeOffer, setMakeOffer] = useState<{ row: Candidate; offer?: RecruitmentOffer } | null>(null)
@@ -414,13 +418,17 @@ export default function RecruitmentQPeople({ clientId, clientName, testMeetings,
   const canReadDraft = (row: Candidate) => canReviewAts && !row.isInGlobalTalentPool && row.clientId === clientId
   const needsProfileCheck = (row: Candidate) => canReadDraft(row) && !row.resumeId && (row.atsScore == null || row.profileAtsScore != null)
   const includeStageMoves = (view === 'candidates' && canReviewAts) || (view === 'pipeline' && canManagePipeline)
+  const canReviewRounds = permissions.canScheduleInterview || hasRecruitmentPermission(user, 'recruitment.interview.panel')
+  // The applications endpoint includes interview history flags with stage moves.
+  // Request them for schedulers without changing who can move an application.
+  const includeHistory = includeStageMoves || permissions.canScheduleInterview
   const applicationKey = candidateView && initialApplicationId && clientId ? `${clientId}:${initialApplicationId}:${includeStageMoves}` : ''
   const busy = working || (!!applicationKey && loadedApplication !== applicationKey)
-  const query = useMemo(() => candidateView && clientId > 0 ? { clientId, page, pageSize, positionId: positionId || undefined, includeFacets, includeStageMoves: includeStageMoves || undefined,
+  const query = useMemo(() => candidateView && clientId > 0 ? { clientId, page, pageSize, positionId: positionId || undefined, includeFacets, includeStageMoves: includeHistory || undefined,
     includePipelineLayout: view === 'pipeline' || undefined,
     search: term || undefined, stage: stage || undefined, sort: view === 'candidates' ? sort : undefined,
     columnFilters: jobTitle && !positionId ? JSON.stringify({ positionTitle: [jobTitle] }) : undefined }
-    : null, [candidateView, clientId, page, positionId, stage, term, sort, jobTitle, view, includeFacets, includeStageMoves])
+    : null, [candidateView, clientId, page, positionId, stage, term, sort, jobTitle, view, includeFacets, includeHistory])
   const applications = useRecruitmentApplicationsPage(query)
   const timings = useRecruitmentPipelineTimings(view === 'pipeline' && canManagePipeline && applications.facets?.total ? clientId : 0, positionId, applications.revision)
   const pipelineScope = `${clientId}:${positionId}`
@@ -794,6 +802,15 @@ export default function RecruitmentQPeople({ clientId, clientName, testMeetings,
       icon={<EditOutlined />} title={iconOnly ? 'Edit candidate' : undefined} disabled={busy} aria-label={`Edit candidate ${row.candidateName}`} onClick={() => setCandidateEdit(row)}>{!iconOnly && 'Edit'}</Button> : null
   }
 
+  function reviewRoundsButton(row: Candidate, current?: RecruitmentInterview) {
+    if (!canReviewRounds || row.clientId !== clientId || row.id <= 0 || row.candidateId <= 0 ||
+      !(current || row.hasPriorInterview || row.activeInterviewId)) return null
+    return <Button size="small" className="recruitment-q-review-rounds" icon={<FileSearchOutlined />} disabled={busy}
+      aria-label={`Review interviews for ${row.candidateName} · ${row.positionTitle}`}
+      onClick={() => setInterviewReview({ clientId, applicationId: row.id, candidateId: row.candidateId,
+        initialInterviewId: current?.id ?? row.activeInterviewId ?? undefined, initialRound: current })}>{current ? 'Interview review' : 'Interviews'}</Button>
+  }
+
   function atsScoreBadge(row: Candidate) {
     if (row.profileAtsScore != null) return <ScoreChip score={row.profileAtsScore}
       label={`Profile ATS score ${Math.round(row.profileAtsScore)} for ${row.candidateName}`}
@@ -834,6 +851,7 @@ export default function RecruitmentQPeople({ clientId, clientName, testMeetings,
       <div className="recruitment-q-candidate-step" data-caption="Step">{stepButton(row)}</div>
       <time className="recruitment-q-candidate-applied recruitment-q-person-subtitle" dateTime={row.appliedAt || undefined} data-caption="Applied">{formatDate(row.appliedAt)}</time>
       <span className="recruitment-q-candidate-actions">{candidateEditButton(row)}{resumeButton(row, true)}{candidateActions(row)}
+        {reviewRoundsButton(row)}
         {!hasResume(row) && <small className="q-no-resume">{row.hasProfileDraft ? 'Draft resume' : 'No resume'}</small>}</span>
       <CandidateMoreDetails row={row} />
     </li>
@@ -996,7 +1014,7 @@ export default function RecruitmentQPeople({ clientId, clientName, testMeetings,
     return <div className="recruitment-q-candidate-profile recruitment-q-rise">
       <header className="recruitment-q-view-header"><div><h1>{person.candidateName || row.candidateName}</h1>
         <p>{[row.positionTitle, row.clientName].filter(Boolean).join(' · ')}</p></div>
-        <div className="recruitment-q-people-actions">{candidateEditButton(row)}<Button icon={<ArrowLeftOutlined />} className="recruitment-q-press" onClick={() => setProfile(null)}>
+        <div className="recruitment-q-people-actions">{reviewRoundsButton(row, profileInterviews[0]?.current)}{candidateEditButton(row)}<Button icon={<ArrowLeftOutlined />} className="recruitment-q-press" onClick={() => setProfile(null)}>
           {view === 'pipeline' ? 'Back to pipeline' : view === 'interviews' ? 'Back to interviews' : 'All candidates'}</Button></div>
       </header>
       <section className="recruitment-q-glass recruitment-q-profile-summary">
@@ -1077,6 +1095,13 @@ export default function RecruitmentQPeople({ clientId, clientName, testMeetings,
     && !['Completed', 'Cancelled', 'No Show'].includes(row.status)
   const canReviewInterviewFeedback = (row: RecruitmentInterview) => permissions.canScheduleInterview || row.isCurrentUserAssignedPanel || row.canRecordDecision
 
+  function roundReviewButton(round: RecruitmentInterview) {
+    if (!canReviewRounds || round.clientId !== clientId || !round.applicationId || !(permissions.canScheduleInterview || round.isCurrentUserAssignedPanel)) return null
+    return <Button size="small" disabled={busy} aria-label={`Review ${round.roundCode} for ${round.candidateName}`}
+      onClick={() => setInterviewReview({ clientId, applicationId: round.applicationId, candidateId: round.candidateId || 0,
+        initialInterviewId: round.id, initialRound: round })}>Review round</Button>
+  }
+
   function interviewRow({ key, current: row, history }: InterviewRecord) {
     const render = (item: RecruitmentInterview, remaining?: string) => interviewCard(key, item, history, remaining)
     if (!row.roomClosed && row.roomEndsAtUtc && Number.isFinite(Date.parse(row.roomEndsAtUtc)) && isFrevoInterview(row.mode, row.locationOrLink))
@@ -1095,6 +1120,7 @@ export default function RecruitmentQPeople({ clientId, clientName, testMeetings,
       <div><strong>{result}</strong>{score != null && <small>Score {Math.round(score)}%</small>}</div>
       <div className="recruitment-q-interview-actions">
         <Button size="small" onClick={() => setInterviewDetails(round)}>Details</Button>
+        {roundReviewButton(round)}
         {canReviewInterviewFeedback(round) && <Button size="small" onClick={() => setFeedbackInterview(round)}>Panel feedback</Button>}
         {room && <Link className="recruitment-q-room-link" to={`/recruitment/interview-session/${round.id}`}>
           {round.roomClosed ? <><FileSearchOutlined /> Report</> : <><VideoCameraOutlined /> Room</>}</Link>}
@@ -1152,6 +1178,7 @@ export default function RecruitmentQPeople({ clientId, clientName, testMeetings,
           onClick={() => setFeedbackInterview(row)}>Give feedback</button>}
       </div>
       <div className="recruitment-q-interview-actions">
+        {roundReviewButton(row)}
         {internalRoom && (permissions.canScheduleInterview || row.isCurrentUserAssignedPanel) &&
           <Link className="recruitment-q-room-link" to={`/recruitment/interview-session/${row.id}`}
             aria-label={`${row.roomClosed ? 'View interview report and room history' : 'Open interview room'} for ${row.candidateName}`}>
@@ -1308,6 +1335,11 @@ export default function RecruitmentQPeople({ clientId, clientName, testMeetings,
       {permissions.canManageCandidates && move?.row.resumeId && <RecruitmentEligibilityReviewButton applicationId={move.row.id} onChanged={async () => { changed(); await openMove(move.row) }} />}
     </Modal>
 
+    {interviewReview && interviewReview.clientId === clientId && canReviewRounds && !atsReview &&
+      <Suspense fallback={<Spin aria-label="Loading interview review" />}>
+        <CandidateInterviewReview {...interviewReview} onClose={() => setInterviewReview(undefined)}
+          detail={profile?.row.id === interviewReview.applicationId && profile.row.clientId === clientId ? profile.detail : undefined} />
+      </Suspense>}
     {draftFor && canReadDraft(draftFor.row) && <RecruitmentQDraftResume key={draftFor.row.id} row={draftFor.row} saved={draftFor.saved}
       onClose={() => setDraftFor(null)}
       onEdit={needsProfileCheck(draftFor.row) ? () => { setDraftFor(null); setAtsReview({ row: draftFor.row, mode: 'review' }) } : undefined}
@@ -1323,7 +1355,7 @@ export default function RecruitmentQPeople({ clientId, clientName, testMeetings,
             closeAtsReview(); setDraftFor({ row, saved: { draft, company } }); changed(); void refreshCandidate(row)
           }} />
       : <Suspense fallback={<Spin aria-label="Loading ATS review" />}><RecruitmentQAtsReview key={`${atsReview.row.id}:${atsReview.mode}`}
-      row={atsReview.row} mode={atsReview.mode} canOverride={canReviewAts} canPreviewResume={canPreviewResume} onPendingChange={setEditorState} onClose={closeAtsReview}
+      row={atsReview.row} mode={atsReview.mode} canReviewRounds={canReviewRounds} canOverride={canReviewAts} canPreviewResume={canPreviewResume} onPendingChange={setEditorState} onClose={closeAtsReview}
       onChanged={async () => { changed(); await refreshCandidate(atsReview.row) }}>
       {atsReview.mode === 'review' && <CandidateStepBadges key={`${atsReview.row.id}:${atsReview.row.currentStage}:${atsReview.row.lastStageChangedAt}`} row={atsReview.row}
         canMove={canReviewAts && canMoveFrom(recruitmentQLane(atsReview.row.currentStage, atsReview.row.currentStatus))}

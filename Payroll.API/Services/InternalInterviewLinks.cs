@@ -6,10 +6,11 @@ using static Payroll.API.Services.InternalInterviewPolicy;
 
 namespace Payroll.API.Services;
 
-public sealed class InternalInterviewLinks(IDataProtectionProvider provider, IConfiguration configuration, TimeProvider time)
+public sealed partial class InternalInterviewLinks(IDataProtectionProvider provider, IConfiguration configuration, TimeProvider time)
 {
     private readonly IDataProtector protector = provider.CreateProtector("HRMS.InternalInterview.Candidate.v1");
     private readonly IDataProtector recordingProtector = provider.CreateProtector("HRMS.InternalInterview.RecordingPlayback.v1");
+    private readonly IDataProtector voiceProtector = provider.CreateProtector("HRMS.InternalInterview.AnswerClip.v1");
 
     // Browser media elements cannot add the tab-owned bearer headers. Keep those
     // credentials encrypted in a short-lived, resource-specific media capability.

@@ -79,6 +79,8 @@ public sealed record PayrollSimulationLine(string Code, string Name, string Cate
     public IReadOnlyList<PayrollLocationComponentPart>? LocationParts { get; init; }
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public bool? EmployeeProRata { get; init; }
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public int? TemplateRoundingDigits { get; init; }
     public decimal? UnroundedEarned { get; init; }
     public string ComponentId { get; init; } = "";
     public string CalculationType { get; init; } = "";
