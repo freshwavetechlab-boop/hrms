@@ -29,7 +29,7 @@ export function InterviewActivitySummary({ view, events, onOpen }: Props & { onO
   const activity = useInterviewActivity({ view, events })
   if (!activity) return null
   const { coverage, counts, framing, observed, frameState, timeline } = activity
-  const live = view.status === 'Live'
+  const live = view.status === 'Live' && activity.guided
   const framingLabel = frameState === 'frame-unavailable' ? 'Unavailable' : frameState === 'frame-check-off' ? 'Paused / off'
     : frameState ? 'Active' : live ? 'Unconfirmed' : observed ? 'Reported' : 'No reports'
   const current = timeline.filter(row => row.ongoing && ongoingKinds.has(row.kind))

@@ -16,6 +16,7 @@ const interruptions = new Set(['camera-off', 'screen-off', 'screen-tab', 'screen
 const sectionEnds = new Set(['session-human', 'questions-finished', 'session-complete', 'session-cancel', 'tab-limit-reached', 'session-closed-by-server'])
 const frameChanges = new Set(['frame-empty', 'frame-multiple', 'frame-offset', 'frame-single', 'frame-centered', 'frame-check-on', 'frame-check-off', 'frame-unavailable'])
 const frameAlerts = new Set(['frame-empty', 'frame-multiple', 'frame-offset'])
+const framingIntervals = new Set(['position', 'check'])
 const isCommand = (event: InternalInterviewEvent) => event.source === 'server' || event.source === 'panel-section' ||
   (event.source === 'configured-flow' && event.kind === 'questions-finished')
 const candidateBrowser = (event: InternalInterviewEvent) => event.actor === 'candidate' && event.source === 'candidate-reported'
@@ -54,10 +55,14 @@ function activityTimeline(room: InternalInterviewEvent[], origin: number, liveNo
     const row: ActivityRow = { id, kind, at: captureTime ?? utcMs(createdAtUtc), received: createdAtUtc,
       receiptOnly: browser && captureTime == null && !['questions-accepted', 'questions-declined'].includes(kind) }
     rows.push(row)
-    if (command && (kind === 'session-ai' || sectionEnds.has(kind))) {
-      if (sectionEnds.has(kind)) finish('section', row)
+    if (command && kind === 'session-ai') {
       pending.clear()
-      if (kind === 'session-ai') begin('section', row)
+      begin('section', row)
+    } else if (command && sectionEnds.has(kind)) {
+      finish('section', row)
+      // The browser stops its worker after receiving "questions finished".
+      // Keep the start times for that report, without extending live timers.
+      for (const key of pending.keys()) if (!framingIntervals.has(key)) pending.delete(key)
     }
     if (kind === 'question') begin('turn-' + id, row)
     if (questionEventId && (kind === 'answer' || kind === 'answer-timeout')) finish('turn-' + questionEventId, row)
@@ -89,7 +94,8 @@ function activityTimeline(room: InternalInterviewEvent[], origin: number, liveNo
         break
     }
   }
-  if (liveNow != null) for (const row of pending.values()) {
+  if (liveNow != null) for (const [key, row] of pending) {
+    if (framingIntervals.has(key) && !pending.has('section')) continue
     if (!row.receiptOnly && liveNow >= row.at) {
       row.ongoing = true
       row.elapsedMs = liveNow - row.at
@@ -218,5 +224,5 @@ export function interviewSessionActivity(view: InternalInterviewView, events: In
     ? { totalMs, coveredMs, percent: Math.floor(coveredMs * 100 / totalMs) } : null
   const timeline = activityTimeline(room, origin, liveNow)
   const observed = frames.some(row => !['frame-unavailable', 'frame-check-off'].includes(row.kind))
-  return { started, reports, counts, coverage, frames, framing, observed, frameState: guided ? frameState : '', timeline }
+  return { started, guided, reports, counts, coverage, frames, framing, observed, frameState: guided ? frameState : '', timeline }
 }

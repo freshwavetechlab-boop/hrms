@@ -123,6 +123,36 @@ test('frame episodes use capture times and stop on recovery, pause or failure', 
   assert.equal(review(event(3, 'frame-unavailable', 12000)).observed, false)
 })
 
+test('camera recovery followed by a late framing stop retains both intervals after questions finish', () => {
+  const rows = [accepted, start, event(3, 'frame-check-on', 11000), event(4, 'camera-off', 14000),
+    event(5, 'frame-check-off', 14000), event(6, 'camera-on', 16000), event(7, 'frame-check-on', 17000),
+    event(8, 'frame-offset', 25000), { ...command(9, 'questions-finished', 36000), source: 'configured-flow' }]
+  const beforeStop = interviewSessionActivity({ ...view, status: 'Live' }, rows, Date.parse(at(37000) + 'Z'))
+  assert.equal(beforeStop.timeline.some(row => row.ongoing), false)
+  assert.equal(beforeStop.timeline.find(row => row.id === 7).elapsedMs, undefined)
+  const afterStop = interviewSessionActivity(view, [...rows,
+    event(10, 'frame-check-off', 36000, { createdAtUtc: at(38000) }), command(11, 'session-complete', 42000)])
+  const row = id => afterStop.timeline.find(r => r.id === id)
+  assert.equal(row(3).elapsedMs, 3000)
+  assert.equal(row(7).elapsedMs, 19000)
+  assert.equal(row(8).elapsedMs, 11000)
+  assert.equal(afterStop.coverage.coveredMs, 24000)
+  assert.equal(afterStop.coverage.percent, beforeStop.coverage.percent)
+})
+
+test('a missing framing stop cannot be supplied by another page, participant or guided section', () => {
+  const rows = [accepted, start, event(3, 'frame-check-on', 16000), end]
+  for (const later of [
+    [event(20, 'frame-check-off', 31000, { actor: 'panel:5' })],
+    [event(20, 'frame-check-off', 31000, { offsetMs: null })],
+    [event(20, 'page-reload', 31000), event(21, 'frame-check-off', 32000)],
+    [event(20, 'questions-accepted', 31000), command(21, 'session-ai', 31000), event(22, 'frame-check-off', 32000)],
+  ]) {
+    const result = interviewSessionActivity(view, [...rows, ...later])
+    assert.equal(result.timeline.find(row => row.id === 3).elapsedMs, undefined)
+  }
+})
+
 test('timeline shows instantaneous events, turn timings and unknown durations without any text or foreign events', () => {
   const result = review(event(3, 'copy', 11000, { text: 'private' }), event(4, 'blur', 12000, { offsetMs: null }),
     event(5, 'focus', 15000), event(6, 'frame-multiple', 15500, { actor: 'panel:2' }),
