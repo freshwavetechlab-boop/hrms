@@ -23,7 +23,7 @@ function fixture() {
   })
   vm.runInContext(js, ctx)
   return {
-    events, states, workers, timers, changes: ctx.exports.framingChanges(),
+    events, states, workers, timers, changes: ctx.exports.framingChanges(), reading: ctx.exports.frameReading,
     start(camera = () => ({ width: 640, height: 360 })) {
       return ctx.exports.startFrameCheck(camera, kind => events.push(kind), state => states.push(state), () => {
         const worker = {
@@ -60,6 +60,18 @@ test('a time gap or a different reading breaks the run', () => {
   }
 })
 
+test('only sustained off-centre observations produce a position report, at any resolution', () => {
+  const { reading, changes } = fixture()
+  const face = (x, y) => ({ boundingBox: { originX: x - 20, originY: y - 20, width: 40, height: 40 } })
+  assert.equal(reading(800, 600, []), 0)
+  assert.equal(reading(800, 600, [face(10, 100), face(300, 300)]), 2)
+  assert.equal(reading(800, 600, [face(200, 150)]), 1)
+  assert.equal(reading(800, 600, [face(650, 300)]), 'offset')
+  assert.equal(reading(400, 300, [face(200, 240)]), 'offset')
+  const readings = [1, 'offset', 'offset', 1, 'offset', 'offset', 'offset', 'offset', 'offset', 1, 1]
+  assert.deepEqual(readings.map((n, i) => changes(n, i * 2000)).filter(Boolean), ['frame-offset', 'frame-centered'])
+})
+
 test('capture is serial and hidden tabs, stop and late results respect the activation boundary', async () => {
   const f = fixture()
   const stop = f.start()
@@ -72,13 +84,13 @@ test('capture is serial and hidden tabs, stop and late results respect the activ
     worker.receive(0)
     await f.tick(2000)
   }
-  assert.deepEqual(f.events, ['frame-empty'])
+  assert.deepEqual(f.events, ['frame-check-on', 'frame-empty'])
   f.hide(true)
   assert.equal(worker.stopped, true)
   assert.equal(f.timers.size, 0)
   f.hide(false)
   worker.receive('failed')
-  assert.deepEqual(f.events, ['frame-empty', 'frame-check-off'])
+  assert.deepEqual(f.events, ['frame-check-on', 'frame-empty', 'frame-check-off'])
   assert.equal(f.workers.length, 2)
   stop()
   stop()
@@ -87,7 +99,7 @@ test('capture is serial and hidden tabs, stop and late results respect the activ
   f.hide(false)
   assert.equal(f.workers.length, 2)
   assert.equal(f.timers.size, 0)
-  assert.deepEqual(f.events, ['frame-empty', 'frame-check-off', 'frame-check-off'])
+  assert.deepEqual(f.events, ['frame-check-on', 'frame-empty', 'frame-check-off', 'frame-check-off'])
 })
 
 test('missing camera preview and a failed worker signal technical unavailability, never a missing face', async () => {

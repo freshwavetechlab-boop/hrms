@@ -2,6 +2,7 @@ import { useContext, useEffect, useEffectEvent, useLayoutEffect, useRef, useStat
 import { RoomSpeaker } from './InterviewControls'
 import { createPortal } from 'react-dom'
 import InterviewAvatar from './InterviewAvatar'
+import { InterviewActivitySummary } from './InterviewActivitySummary'
 import type { Delivery } from '../services/interviewActor'
 import { interviewerVoice, isClarificationRequest, speakOnDevice } from '../services/interviewVoice'
 import { WorkspaceIcon } from '../theme/WorkspaceTheme'
@@ -57,6 +58,7 @@ export default function FrevMeetInterviewer(props: Props) {
     {candidate && props.pilotStage && createPortal(<InterviewAvatar {...delivery}
       phase={active ? delivery.phase : finished ? 'idle' : 'loading'} onReady={setAvatarReady}/>, props.pilotStage)}
     <div className="fm-turn" key={question?.id}>
+      {!candidate && <InterviewActivitySummary view={view} events={events}/>}
       <span className="fm-turn-label">{status}{!finished && question?.questionType === 'MCQ' && ' · Multiple choice'}</span>
       <div aria-live="polite">
         {finished ? <p>Thank you. The panel can now continue or end the interview.</p>

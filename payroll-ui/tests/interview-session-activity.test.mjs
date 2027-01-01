@@ -91,3 +91,48 @@ test('connection gaps, partial sharing and invalid offsets cannot invent covered
   assert.equal(restored.coverage, null)
   assert.equal(review(event(20, 'screen-off', 28000, { createdAtUtc: at(32000) })).coverage, null)
 })
+
+test('live estimates include the open gap once, framing and switches stay separate', () => {
+  const activity = interviewSessionActivity({ ...view, status: 'Live' }, [
+    accepted, start, event(3, 'frame-check-on', 10500), event(4, 'question-window', 11000),
+    event(5, 'focus', 12000), event(6, 'frame-multiple', 13000), event(7, 'camera-off', 15000),
+    event(8, 'screen-off', 16000),
+  ], Date.parse(at(20000) + 'Z'))
+  assert.equal(activity.coverage.percent, 50)
+  assert.equal(activity.framing.multiple, 1)
+  assert.equal(activity.observed, true)
+  assert.equal(activity.frameState, 'frame-multiple')
+  assert.equal(activity.timeline.find(row => row.id === 4).elapsedMs, 1000)
+  const multiple = activity.timeline.find(row => row.id === 6)
+  assert.equal(multiple.ongoing, true)
+  assert.equal(multiple.elapsedMs, 7000)
+})
+
+test('frame episodes use capture times and stop on recovery, pause or failure', () => {
+  const result = review(event(3, 'frame-check-on', 11000), event(4, 'frame-offset', 12000, { createdAtUtc: at(19000) }),
+    event(5, 'frame-centered', 16000), event(6, 'frame-multiple', 17000), event(7, 'frame-empty', 21000),
+    event(8, 'frame-check-off', 25500), event(9, 'frame-unavailable', 26000))
+  const row = id => result.timeline.find(r => r.id === id)
+  assert.equal(row(3).elapsedMs, 14500)
+  assert.equal(row(4).elapsedMs, 4000)
+  assert.equal(row(6).elapsedMs, 4000)
+  assert.equal(row(7).elapsedMs, 4500)
+  assert.equal(result.framing.offset, 1)
+  assert.equal(result.framing.empty, 1)
+  assert.equal(result.coverage.percent, 100)
+  assert.equal(review(event(3, 'frame-unavailable', 12000)).observed, false)
+})
+
+test('timeline shows instantaneous events, turn timings and unknown durations without any text or foreign events', () => {
+  const result = review(event(3, 'copy', 11000, { text: 'private' }), event(4, 'blur', 12000, { offsetMs: null }),
+    event(5, 'focus', 15000), event(6, 'frame-multiple', 15500, { actor: 'panel:2' }),
+    event(7, 'question', 16000, { source: 'bank:1', actor: 'ai-assistant' }),
+    event(8, 'answer', 22000, { questionEventId: 7, offsetMs: null, text: 'private' }),
+    event(9, 'frame-offset', 23000), event(10, 'focus', 24000, { interviewId: 321 }))
+  assert.deepEqual(Array.from(result.timeline, row => row.id), [1, 2, 3, 4, 5, 7, 8, 9, 19])
+  assert.equal(result.timeline.some(row => 'text' in row), false)
+  assert.equal(result.timeline.find(row => row.id === 3).interval, undefined)
+  assert.equal(result.timeline.find(row => row.id === 4).elapsedMs, undefined)
+  assert.equal(result.timeline.find(row => row.id === 7).elapsedMs, 6000)
+  assert.equal(result.timeline.find(row => row.id === 9).elapsedMs, undefined)
+})

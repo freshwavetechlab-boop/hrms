@@ -32,7 +32,7 @@ function FrameConsent({ enabled, change }: { enabled: boolean; change: (value: b
   return <label className="fg-frame-consent">
     <input type="checkbox" checked={enabled} onChange={e => change(e.target.checked)} />
     <span><strong>Check my camera framing during AI questions (optional)</strong>
-      Your device estimates face count. The panel gets status changes for prolonged gaps, multiple faces, recovery, pauses or errors.
+      On by default. Your device estimates face count and position. The panel sees when the check runs, pauses or fails and how long it detects no face, several faces or a face far from centre.
       This check sends no images and does not identify you or track your eyes. Lighting can affect results. You can stop anytime without affecting your answers.
     </span>
   </label>
@@ -40,7 +40,7 @@ function FrameConsent({ enabled, change }: { enabled: boolean; change: (value: b
 
 const frameStatus: Record<FrameState, string> = {
   loading: 'Starting', checking: 'On', paused: 'Paused', unavailable: 'Unavailable',
-  empty: 'No face detected', multiple: 'Several faces detected',
+  empty: 'No face detected', multiple: 'Several faces detected', offset: 'Off centre',
 }
 
 function ActiveFraming({ ownCamera, onEvent, stop }: Pick<Props, 'ownCamera' | 'onEvent'> & { stop: () => void }) {
@@ -64,7 +64,14 @@ export default function FrevMeetGuide(props: Props) {
   const [pending, setPending] = useState(false)
   const [error, setError] = useState('')
   const [deferred, setDeferred] = useState(false)
-  const [framing, setFraming] = useState(false)
+  const framingKey = 'frevmeet.framing.' + view.interviewId
+  const [framing, chooseFraming] = useState(() => {
+    try { return sessionStorage.getItem(framingKey) !== 'off' } catch { return true }
+  })
+  function setFraming(enabled: boolean) {
+    chooseFraming(enabled)
+    try { sessionStorage.setItem(framingKey, enabled ? 'on' : 'off') } catch { /* In-memory choice still applies. */ }
+  }
   const [preferences, setPreferences] = useState(false)
   const lock = useRef(false)
   const activity = useMemo(() => guidedActivity(props.events), [props.events])
@@ -83,11 +90,10 @@ export default function FrevMeetGuide(props: Props) {
   const warning = candidate && warnings > seen && !blocked && !requested
   const prompt = candidate && connected && !blocked && !warning && (requested || (active && !deferred && !ready))
   const canCheck = candidate && view.isCandidate && view.status === 'Live' && !!view.consentAtUtc
-    && view.configuration.mode !== 'Human' && (requested || active)
+    && view.transcriptionConsent && view.configuration.mode !== 'Human' && (requested || active)
   const phase = props.events.findLast(e => ['question', 'questions-finished', 'session-ai', 'session-human'].includes(e.kind))
   const checkNow = canCheck && reporting && ready && !warning && phase?.kind === 'question'
     && (!remaining || remaining.seconds > 0)
-  if (!canCheck && framing) setFraming(false)
   if ((!canCheck || prompt || warning) && preferences) setPreferences(false)
   const resize = !!lastChange && now - Date.parse(lastChange.replace(/Z?$/, 'Z')) < 15000
   useEffect(() => {
@@ -127,7 +133,6 @@ export default function FrevMeetGuide(props: Props) {
     } finally { lock.current = false; setPending(false) }
   }
   const decline = () => {
-    setFraming(false)
     if (requested) void perform(() => client.questionAccess(view.revision, false, false, false))
     else { setDeferred(true); setError('') }
   }

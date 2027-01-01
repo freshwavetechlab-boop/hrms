@@ -2,6 +2,7 @@ import type { InternalInterviewEvent } from '../types/internalInterviews'
 
 const browserLabels = new Map(Object.entries({
   'frame-empty': 'No face detected', 'frame-multiple': 'Multiple faces detected', 'frame-single': 'Single face detected again',
+  'frame-check-on': 'Framing check active', 'frame-offset': 'Face stayed off centre', 'frame-centered': 'Face back near centre',
   'frame-check-off': 'Frame check stopped', 'frame-unavailable': 'Frame check unavailable',
   'question-hidden': 'Question tab hidden', 'question-window': 'Interview window lost focus', 'screen-on': 'Screen sharing on', 'screen-off': 'Screen sharing stopped',
   'screen-window': 'Sharing a window', 'screen-tab': 'Sharing a tab', 'screen-monitor': 'Sharing a full screen',
@@ -22,6 +23,7 @@ const sessionLabels = new Map(Object.entries({
   configured: 'Interview configured', 'link-issued': 'Candidate link created', consent: 'Candidate agreed to the notice',
   'session-start': 'Room opened', 'session-complete': 'Room closed for everyone',
   'session-closed-by-server': 'Room closed automatically', 'session-ai': 'FrevoPilot interviewer enabled',
+  'session-cancel': 'Interview cancelled',
   'session-human': 'Panel took control', 'ai-retry': 'AI assistance requested again',
   'ai-error': 'AI assistance unavailable', 'voice-parsing': 'Voice processing requested',
   'participant-access-removed': 'Participant access removed', 'schedule-reset': 'Schedule updated',

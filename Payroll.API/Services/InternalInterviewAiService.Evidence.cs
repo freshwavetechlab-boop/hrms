@@ -35,6 +35,8 @@ public sealed partial class InternalInterviewAiService
         return parts;
     }
 
+    private const string InvalidReviewReference = "FrevoPilot could not match the cited passage after retrying. Review the answer manually.";
+
     private static string? ReviewExcerpt(JsonElement item, string reference, string legacyQuote,
         IReadOnlyDictionary<string, string> parts)
     {
@@ -43,9 +45,14 @@ public sealed partial class InternalInterviewAiService
         if (!item.TryGetProperty(reference, out var id))
             return OptionalReviewField(item, legacyQuote, legacyQuote == "evidenceQuote" ? 600 : 240);
         Require(!item.TryGetProperty(legacyQuote, out _), "FrevoPilot returned conflicting evidence formats.", 502);
-        if (id.ValueKind == JsonValueKind.Null) return null;
-        var text = id.ValueKind == JsonValueKind.String ? parts.GetValueOrDefault(id.GetString()!) : null;
-        Require(text != null, "FrevoPilot selected an invalid evidence reference. Review this answer manually.", 502);
+        if (id.ValueKind == JsonValueKind.Null && reference == "criterionRef") return null;
+        // Accept presentation differences only. Never substitute an index, infer
+        // the source or silently choose the first passage for a missing ID.
+        var key = id.ValueKind == JsonValueKind.String ? id.GetString()!.Trim() : "";
+        if (key.Length >= 2 && ((key[0] == '[' && key[^1] == ']') || (key[0] == '`' && key[^1] == '`')))
+            key = key[1..^1].Trim();
+        var text = parts.GetValueOrDefault(key.ToUpperInvariant());
+        Require(text != null && text.Any(char.IsLetterOrDigit), InvalidReviewReference, 502);
         return text!.Trim();
     }
 }

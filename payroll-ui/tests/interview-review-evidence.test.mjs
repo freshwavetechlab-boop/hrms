@@ -10,6 +10,14 @@ test('retry alone does not hide failed work; durable recovery resolves only its 
   const status = interviewAiErrors(rows)
   assert.equal(status.active[0].eventKey, 'review:8:failed:0'); assert.equal(status.recovered[0].id, 1)
 })
+test('repeat failures show only the latest message and stay open until a saved review', () => {
+  const rows = [event(1, 'ai-error', 'review:7:failed:0'), event(2, 'ai-retry', 'retry'),
+    event(3, 'ai-error', 'review:7:failed:2'), event(4, 'ai-error', 'review:8:failed:2')]
+  assert.deepEqual(interviewAiErrors(rows).active.map(e => e.id), [3, 4])
+  rows.push(event(5, 'ai-review', 'review:7'))
+  assert.deepEqual(interviewAiErrors(rows).active.map(e => e.id), [4])
+  assert.equal(interviewAiErrors(rows).recovered.length, 2)
+})
 test('a combined summary resolves only the summary failure, not individual drafts', () => {
   const status = interviewAiErrors([event(1, 'ai-error', 'review:summary:failed:0'), event(2, 'ai-error', 'review:7:failed:0'), event(3, 'ai-summary', 'review:summary')])
   assert.equal(status.active.length, 1); assert.equal(status.active[0].id, 2); assert.equal(status.recovered[0].id, 1)

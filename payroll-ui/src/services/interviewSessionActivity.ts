@@ -13,10 +13,94 @@ function offset({ offsetMs }: InternalInterviewEvent) {
 const utcMs = (value?: string | null) => value ? Date.parse(/Z$|[+-]\d\d:\d\d$/.test(value) ? value : value + 'Z') : NaN
 const unknownState = new Set(['connection-lost', 'device-disconnected', 'media-connected', 'reconnected', 'page-reload', 'page-exit', 'screen-on'])
 const interruptions = new Set(['camera-off', 'screen-off', 'screen-tab', 'screen-window'])
+const sectionEnds = new Set(['session-human', 'questions-finished', 'session-complete', 'session-cancel', 'tab-limit-reached', 'session-closed-by-server'])
+const frameChanges = new Set(['frame-empty', 'frame-multiple', 'frame-offset', 'frame-single', 'frame-centered', 'frame-check-on', 'frame-check-off', 'frame-unavailable'])
+const frameAlerts = new Set(['frame-empty', 'frame-multiple', 'frame-offset'])
+const isCommand = (event: InternalInterviewEvent) => event.source === 'server' || event.source === 'panel-section' ||
+  (event.source === 'configured-flow' && event.kind === 'questions-finished')
+const candidateBrowser = (event: InternalInterviewEvent) => event.actor === 'candidate' && event.source === 'candidate-reported'
+
+type ActivityRow = {
+  id: number; kind: string; at: number; received: string; interval?: boolean
+  elapsedMs?: number; ongoing?: boolean; endedAt?: number; receiptOnly?: boolean
+}
+
+// The panel sees timings and labels only. Keep raw focus and visibility events
+// in the history, even when they represent the same guarded switch.
+function activityTimeline(room: InternalInterviewEvent[], origin: number, liveNow?: number) {
+  const rows: ActivityRow[] = []
+  const pending = new Map<string, ActivityRow>()
+  function begin(key: string, row: ActivityRow) {
+    row.interval = true
+    pending.set(key, row)
+  }
+  function finish(key: string, row: ActivityRow) {
+    const prior = pending.get(key)
+    if (prior && !prior.receiptOnly && !row.receiptOnly && row.at >= prior.at) {
+      prior.endedAt = row.at
+      prior.elapsedMs = row.at - prior.at
+    }
+    pending.delete(key)
+  }
+  for (const event of room) {
+    const { kind, id, createdAtUtc, questionEventId } = event
+    const command = isCommand(event)
+    const turn = ['question', 'answer', 'answer-timeout', 'introduction', 'transcript'].includes(kind)
+    const browser = !turn && candidateBrowser(event)
+    const processing = ['ai-retry', 'ai-error', 'voice-parsing'].includes(kind)
+    if ((!browser && !command && !turn && !processing) || ['note', 'media-presence', 'ai-review', 'ai-summary', 'room-transcript', 'transcript-status'].includes(kind)) continue
+    const ms = browser ? offset(event) : undefined
+    const captureTime = ms != null && ms < 86_400_000 && Number.isFinite(origin) ? origin + ms : undefined
+    const row: ActivityRow = { id, kind, at: captureTime ?? utcMs(createdAtUtc), received: createdAtUtc,
+      receiptOnly: browser && captureTime == null && !['questions-accepted', 'questions-declined'].includes(kind) }
+    rows.push(row)
+    if (command && (kind === 'session-ai' || sectionEnds.has(kind))) {
+      if (sectionEnds.has(kind)) finish('section', row)
+      pending.clear()
+      if (kind === 'session-ai') begin('section', row)
+    }
+    if (kind === 'question') begin('turn-' + id, row)
+    if (questionEventId && (kind === 'answer' || kind === 'answer-timeout')) finish('turn-' + questionEventId, row)
+    if (!browser) continue
+    if (frameChanges.has(kind)) {
+      finish('position', row)
+      if (frameAlerts.has(kind)) begin('position', row)
+      if (kind === 'frame-check-on') begin('check', row)
+      if (kind === 'frame-check-off' || kind === 'frame-unavailable') finish('check', row)
+    }
+    switch (kind) {
+      case 'question-window': case 'question-hidden': case 'visibility-hidden': case 'blur':
+      case 'microphone-off': case 'camera-off': case 'connection-lost': begin(kind, row); break
+      case 'visibility-visible': case 'focus':
+        finish(kind === 'focus' ? 'blur' : 'visibility-hidden', row)
+        finish('question-window', row)
+        finish('question-hidden', row)
+        break
+      case 'screen-off': case 'screen-window': case 'screen-tab':
+        finish('screen', row)
+        begin('screen', row)
+        break
+      case 'screen-monitor': case 'screen-on': finish('screen', row); break
+      case 'camera-on': finish('camera-off', row); break
+      case 'microphone-on': finish('microphone-off', row); break
+      case 'reconnected': finish('connection-lost', row); break
+      case 'page-exit': case 'page-reload': case 'media-connected':
+        for (const key of pending.keys()) if (key !== 'section' && !key.startsWith('turn-')) pending.delete(key)
+        break
+    }
+  }
+  if (liveNow != null) for (const row of pending.values()) {
+    if (!row.receiptOnly && liveNow >= row.at) {
+      row.ongoing = true
+      row.elapsedMs = liveNow - row.at
+    }
+  }
+  return rows
+}
 
 // Browser reports can sync in a burst. Use their offsets for intervals, never the
 // spacing between writes. A missing endpoint stays unknown, even at room close.
-export function interviewSessionActivity(view: InternalInterviewView, events: InternalInterviewEvent[]) {
+export function interviewSessionActivity(view: InternalInterviewView, events: InternalInterviewEvent[], now?: number) {
   if (view.isCandidate || !view.transcriptionConsent || !(view.applicationId > 0) || view.configuration.mode === 'Human') return null
   const reports: Report[] = []
   const frames: Pick<InternalInterviewEvent, 'id' | 'kind' | 'createdAtUtc'>[] = []
@@ -25,7 +109,10 @@ export function interviewSessionActivity(view: InternalInterviewView, events: In
   let guided = false
   let started = false
   const origin = utcMs(view.startedAtUtc)
-  let measurable = view.status === 'Completed' && Number.isFinite(origin)
+  const liveNow = view.status === 'Live' && Number.isFinite(now) ? now : undefined
+  let measurable = (view.status === 'Completed' || liveNow != null) && Number.isFinite(origin)
+  let frameState = ''
+  const framing = { empty: 0, multiple: 0, offset: 0 }
   let sectionStart = 0, lastChange = 0, totalMs = 0, interruptedMs = 0
   // Count the union of camera and display gaps. Tab visibility, speech and
   // human feedback are deliberately independent from technical coverage.
@@ -56,8 +143,7 @@ export function interviewSessionActivity(view: InternalInterviewView, events: In
 
   const room = events.filter(event => event.interviewId === view.interviewId).sort((a, b) => a.id - b.id)
   for (const [index, event] of room.entries()) {
-    if (event.source === 'server' || event.source === 'panel-section' ||
-      (event.source === 'configured-flow' && event.kind === 'questions-finished')) {
+    if (isCommand(event)) {
       if (event.kind === 'session-ai') {
         // VerifyQuestionAccess requires camera and monitor sharing. Acceptance
         // and handoff are written together, before the first guided question.
@@ -67,10 +153,10 @@ export function interviewSessionActivity(view: InternalInterviewView, events: In
           || ready.actor !== 'candidate' || !Number.isFinite(at) || at < lastChange) measurable = false
         sectionStart = lastChange = at
         open.clear()
+        frameState = ''
         guided = true
         started = true
-      } else if (guided && ['session-human', 'questions-finished', 'session-complete', 'session-cancel', 'tab-limit-reached',
-        'session-closed-by-server'].includes(event.kind)) {
+      } else if (guided && sectionEnds.has(event.kind)) {
         const end = utcMs(event.createdAtUtc) - origin
         if (!Number.isFinite(end) || end <= sectionStart || end < lastChange || open.has('camera') || open.has('screen')) measurable = false
         totalMs += end - sectionStart
@@ -79,7 +165,7 @@ export function interviewSessionActivity(view: InternalInterviewView, events: In
       }
       continue
     }
-    if (event.actor !== 'candidate' || event.source !== 'candidate-reported') continue
+    if (!candidateBrowser(event)) continue
     if (!guided) {
       // An offline report may arrive after handoff. Do not display complete
       // coverage if a device gap may have fallen inside the guided section.
@@ -88,12 +174,19 @@ export function interviewSessionActivity(view: InternalInterviewView, events: In
       continue
     }
     if (unknownState.has(event.kind)) measurable = false
+    if (frameChanges.has(event.kind)) {
+      frames.push({ id: event.id, kind: event.kind, createdAtUtc: event.createdAtUtc })
+      if (event.kind !== frameState) {
+        if (event.kind === 'frame-empty') framing.empty++
+        if (event.kind === 'frame-multiple') framing.multiple++
+        if (event.kind === 'frame-offset') framing.offset++
+      }
+      frameState = event.kind
+      continue
+    }
     // Raw blur can also come from the browser's device picker. Only the guarded
     // question events count, once per absence, regardless of server warnings.
     switch (event.kind) {
-      case 'frame-empty': case 'frame-multiple': case 'frame-single': case 'frame-check-off': case 'frame-unavailable':
-        frames.push({ id: event.id, kind: event.kind, createdAtUtc: event.createdAtUtc })
-        break
       case 'question-hidden': start('focus', event, 'Tab hidden'); break
       case 'question-window': start('focus', event, 'Window lost focus'); break
       case 'visibility-visible': case 'focus': restore('focus', event); break
@@ -110,11 +203,20 @@ export function interviewSessionActivity(view: InternalInterviewView, events: In
         open.delete('focus')
         open.delete('camera')
         open.delete('screen')
+        frameState = ''
         break
     }
   }
+  if (guided && liveNow != null) {
+    const end = liveNow - origin
+    if (end < lastChange || end >= 86_400_000) measurable = false
+    if (open.has('camera') || open.has('screen')) interruptedMs += end - lastChange
+    totalMs += end - sectionStart
+  }
   const coveredMs = totalMs - interruptedMs
-  const coverage = measurable && !guided && totalMs > 0 && coveredMs >= 0
+  const coverage = measurable && (!guided || liveNow != null) && totalMs > 0 && coveredMs >= 0
     ? { totalMs, coveredMs, percent: Math.floor(coveredMs * 100 / totalMs) } : null
-  return { started, reports, counts, coverage, frames }
+  const timeline = activityTimeline(room, origin, liveNow)
+  const observed = frames.some(row => !['frame-unavailable', 'frame-check-off'].includes(row.kind))
+  return { started, reports, counts, coverage, frames, framing, observed, frameState: guided ? frameState : '', timeline }
 }

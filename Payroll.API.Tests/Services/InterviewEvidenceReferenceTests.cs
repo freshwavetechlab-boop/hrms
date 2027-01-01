@@ -15,13 +15,15 @@ public sealed class InterviewEvidenceReferenceTests
     internal static InternalInterviewEvent Question() => new() { InterviewId = 39, Id = 3, Kind = "question", Actor = "ai-assistant", Text = Scenario, Source = "bank:-2" };
     internal static InternalInterviewEvent Answer() => new() { InterviewId = 39, Id = 4, Kind = "answer", Actor = "candidate", QuestionEventId = 3, Text = Submission };
 
-    private sealed class Model(string response) : IInternalInterviewLanguageModel
+    private sealed class Model(string response, string? correction = null) : IInternalInterviewLanguageModel
     {
         public JsonElement Prompt;
+        public int Calls;
         public Task<JsonElement> GenerateAsync(string prompt, string instruction, CancellationToken ct)
         {
             Prompt = JsonSerializer.Deserialize<JsonElement>(prompt);
-            return Task.FromResult(JsonSerializer.Deserialize<JsonElement>(response));
+            Calls++;
+            return Task.FromResult(JsonSerializer.Deserialize<JsonElement>(Calls == 1 ? response : correction ?? response));
         }
     }
 
@@ -82,6 +84,26 @@ public sealed class InterviewEvidenceReferenceTests
     }
 
     [Theory]
+    [InlineData(" [a2] ", "`c1`", 1)]
+    [InlineData("A9", "C1", 2)]
+    [InlineData("A2", "C21", 2)]
+    [InlineData("A2, A3", "C1", 2)]
+    public async Task Reference_formatting_and_one_strict_recheck_keep_original_source(string answerRef, string criterionRef, int calls)
+    {
+        var model = new Model(JsonSerializer.Serialize(new { rubricBand = "complete", observations = new[] {
+            new { kind = "skillEvidence", note = "Matched.", answerRef, criterionRef }
+        } }), """
+            {"rubricBand":"partial","observations":[{"kind":"skillEvidence","note":"Filtered by id.","answerRef":"A2","criterionRef":"C1"}]}
+            """);
+        var row = Assert.Single(await new InternalInterviewAiService(model).ReviewAnswerAsync(Question(), Answer(), Criteria, default));
+        Assert.Equal(calls, model.Calls);
+        Assert.StartsWith("I ran SELECT", row.EvidenceQuote);
+        Assert.StartsWith("Candidate names", row.CriterionQuote);
+        Assert.Equal(calls == 1 ? "complete" : "partial", row.RubricBand);
+        if (calls == 2) Assert.Contains("Allowed answerRef: A1, A2", model.Prompt.GetProperty("task").GetString());
+    }
+
+    [Theory]
     [InlineData("C1", "A1")]
     [InlineData("A0", "C1")]
     [InlineData("A1", "C99")]
@@ -93,6 +115,7 @@ public sealed class InterviewEvidenceReferenceTests
         var failure = await Assert.ThrowsAsync<InternalInterviewException>(() =>
             new InternalInterviewAiService(model).ReviewAnswerAsync(Question(), Answer(), Criteria, default));
         Assert.Equal(502, failure.StatusCode);
+        Assert.Equal(2, model.Calls);
     }
 
     [Theory]

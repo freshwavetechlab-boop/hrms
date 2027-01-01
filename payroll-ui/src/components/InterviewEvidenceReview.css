@@ -105,8 +105,10 @@
 .ire-activity :is(th,td) { padding:8px clamp(5px,1vw,14px); text-align:left; font-size:13px; }
 .ire-activity th { position:sticky; top:0; color:#1e517f; background:#edf6ff; }
 .ire-activity td { border-top:1px solid #dfecf8; }
-.ire-frame-log { border-top:1px solid var(--iv-edge); padding-block:10px; }
-.ire-frame-log p { margin-block:8px; }
+.ire-activity td { overflow-wrap:anywhere; }
+.ire-activity .ire-live-row { background:#ebf7ff; color:#135893; }
+.ire-activity-log table { min-width:445px; }
+.ire-activity-log th:nth-child(2) { width:33%; }
 .ire-source { display:flex; align-items:center; gap:12px; text-align:left; font-weight:400; }
 .ire-source b { color:#075caa; }
 .ire-source .anticon { margin-left:auto; }

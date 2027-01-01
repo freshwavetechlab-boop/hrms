@@ -28,7 +28,16 @@ export function interviewAiErrors(events: InternalInterviewEvent[]) {
     return separator > 0 && events.some(e => e.id > error.id && e.eventKey === error.eventKey.slice(0, separator)
       && ['ai-review', 'ai-summary', 'question', 'questions-finished'].includes(e.kind))
   }
-  return { active: errors.filter(e => !resolved(e)), recovered: errors.filter(resolved) }
+  // A second failed attempt replaces the previous message for that work item.
+  // Keep the underlying events for the timeline and recovered history.
+  const active = new Map<string, InternalInterviewEvent>()
+  const recovered: InternalInterviewEvent[] = []
+  for (const error of errors) {
+    if (resolved(error)) { recovered.push(error); continue }
+    const key = error.eventKey.split(':failed:')[0]
+    if ((active.get(key)?.id ?? -1) < error.id) active.set(key, error)
+  }
+  return { active: [...active.values()], recovered }
 }
 
 type AnswerObservation = Omit<InterviewSummaryEvidence, 'answeredAtUtc'> & {

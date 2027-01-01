@@ -3,8 +3,7 @@ import { HistoryOutlined, LeftOutlined, RightOutlined, ReloadOutlined } from '@a
 import type { InterviewSessionClient } from '../services/internalInterviewService'
 import { buildInterviewReport, type InterviewReportRow, type ReviewState } from '../services/interviewReviewEvidence'
 import { validInterviewChoices } from '../services/interviewChoices'
-import { interviewSessionActivity } from '../services/interviewSessionActivity'
-import { activityLabel } from '../services/interviewActivity'
+import { InterviewActivitySummary, SessionActivity } from './InterviewActivitySummary'
 import { getInterviewFeedbackResult } from '../services/recruitmentTalentService'
 import { panelRecommendationLabel } from '../services/recruitmentInterviewEligibility'
 import { WorkspaceIcon } from '../theme/WorkspaceTheme'
@@ -108,69 +107,6 @@ function OpenAnswerDetail({ row, go }: { row: InterviewReportRow; go: (id: numbe
       </div>)}
     </section>
   </>
-}
-
-function duration(ms: number) {
-  if (ms < 1000) return ms ? 'Under 1s' : '0s'
-  const seconds = Math.floor(ms / 1000)
-  return seconds < 60 ? seconds + 's' : Math.floor(seconds / 60) + 'm ' + seconds % 60 + 's'
-}
-
-function Arrival({ value }: { value: string }) {
-  const time = utc(value)
-  return Number.isFinite(time.getTime()) ? <time dateTime={time.toISOString()} title={time.toLocaleString()}>{time.toLocaleTimeString()}</time> : 'Unknown'
-}
-
-function SessionActivity({ view, events }: Pick<ReviewProps, 'view' | 'events'>) {
-  const activity = interviewSessionActivity(view, events)
-  if (!activity) return null
-  const { started, counts, reports, coverage, frames } = activity
-  return <section className="ire-section ire-activity" aria-label="Candidate browser reports">
-    <header>
-      <div>
-        <h2>Session coverage</h2>
-        <p>Guided question time with both the camera and entire screen reported on.</p>
-      </div>
-      <div>
-        <strong>{coverage ? coverage.percent + '%' : 'Unknown'}</strong>
-        {coverage && <p>{duration(coverage.coveredMs)} of {duration(coverage.totalMs)}</p>}
-      </div>
-    </header>
-    {started && !coverage && <p>Complete timing and device reports are required for an estimate.</p>}
-    <p>Browser reports may be delayed or incomplete. They cannot establish gaze or outside assistance and do not affect answer feedback.</p>
-    {!reports.length ? <p className="ire-empty">{started ? 'No interruptions reported for these questions.' : 'No FrevoPilot question session recorded.'}</p> : <>
-      <dl>
-        <div><dt>Tab or window</dt><dd>{counts.focus}</dd></div>
-        <div><dt>Camera off</dt><dd>{counts.camera}</dd></div>
-        <div><dt>Screen share changes</dt><dd>{counts.screen}</dd></div>
-        <div><dt>Connection lost</dt><dd>{counts.connection}</dd></div>
-      </dl>
-      <p>Arrival times are local. Durations are estimated from the browser’s reports. A device prompt can also interrupt the interview.</p>
-      <div className="ire-activity-log" tabIndex={0} role="region" aria-label="Interruption history">
-        <table>
-          <thead><tr><th scope="col">Received</th><th scope="col">Report</th><th scope="col">Duration</th></tr></thead>
-          <tbody>{reports.map(row => <tr key={row.id}>
-            <td><Arrival value={row.received}/></td>
-            <td>{row.label}</td>
-            <td>{row.elapsedMs != null ? duration(row.elapsedMs) : row.restored ? 'Timing unavailable' : 'Return not logged'}</td>
-          </tr>)}</tbody>
-        </table>
-      </div>
-    </>}
-    {!!frames.length && <details className="ire-frame-log">
-      <summary>Optional camera framing reports</summary>
-      <p>Lighting and framing can affect these estimates. They are excluded from coverage and feedback.</p>
-      <div className="ire-activity-log" tabIndex={0} role="region" aria-label="Camera framing history">
-        <table>
-          <thead><tr><th scope="col">Received</th><th scope="col">Browser estimate</th></tr></thead>
-          <tbody>{frames.map(row => <tr key={row.id}>
-            <td><Arrival value={row.createdAtUtc}/></td>
-            <td>{activityLabel(row.kind)}</td>
-          </tr>)}</tbody>
-        </table>
-      </div>
-    </details>}
-  </section>
 }
 
 function Questions({ rows, selectedId, go }: { rows: InterviewReportRow[]; selectedId?: number; go: (id: number) => void }) {
@@ -433,7 +369,7 @@ export default function InterviewEvidenceReview(props: ReviewProps) {
             <WorkspaceIcon icon="tasks"/>Score comparison</button>}
         {view.applicationId > 0 && <button type="button" aria-pressed={active === 'panel'} onClick={() => setTab('panel')}>
           <WorkspaceIcon icon="approvals"/>Panel review</button>}
-        {report && view.applicationId > 0 && view.configuration.mode !== 'Human' &&
+        {report && view.transcriptionConsent && view.applicationId > 0 && view.configuration.mode !== 'Human' &&
           <button type="button" aria-pressed={active === 'activity'} onClick={() => setTab('activity')}>
             <WorkspaceIcon icon="history"><HistoryOutlined/></WorkspaceIcon>Session activity</button>}
         {transcript && <button type="button" aria-pressed={active === 'transcript'} onClick={() => setTab('transcript')}>Room transcript</button>}
@@ -450,7 +386,10 @@ export default function InterviewEvidenceReview(props: ReviewProps) {
     {report && active === 'summary' && <Highlights report={report} completed={completed} go={go}/>}
     {report && active === 'scores' && completed && view.transcriptionConsent && view.configuration.mode !== 'Human' &&
       <ScoreComparison key={view.interviewId + '-' + props.feedbackRevision} {...props} report={report} go={go}/>}
-    {active === 'panel' && view.applicationId > 0 && <PanelReview key={props.feedbackRevision} {...props}/>}
+    {active === 'panel' && view.applicationId > 0 && <>
+      <InterviewActivitySummary view={view} events={events} onOpen={() => setTab('activity')}/>
+      <PanelReview key={props.feedbackRevision} {...props}/>
+    </>}
     {active === 'activity' && <SessionActivity view={view} events={events}/>}
     {active === 'transcript' && transcript && <section className="ire-transcript" aria-label="FrevMeet transcript">
       <p role="status">{status || (view.mediaError || (completed ? 'Preparing the room transcript…' : 'The transcript will be available after the meeting.'))}</p>
@@ -462,6 +401,6 @@ export default function InterviewEvidenceReview(props: ReviewProps) {
       })}
     </section>}
     {active === 'replay' && replay && <InterviewRecordingReview client={client} events={events} onError={onError}/>}
-    {report && <ReviewErrors report={report} client={client} completed={completed}/>}
+    {report && <ReviewErrors key={report.errors.active.map(event => event.id).join(',')} report={report} client={client} completed={completed}/>}
   </section>
 }

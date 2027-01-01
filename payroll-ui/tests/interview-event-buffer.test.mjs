@@ -15,6 +15,20 @@ function fixture(send = async () => {}) {
   const options = { key: 'fingerprint', storage, send, now: () => now, uuid: () => id, onStatus: m => { message = m } }
   return { queue: new InterviewEventBuffer(options), options, values, advance: ms => { now += ms }, message: () => message }
 }
+test('an older API rejecting a new framing event cannot stop the browser queue', async () => {
+  const sent = []
+  const f = fixture(async e => {
+    sent.push(e.kind)
+    if (e.kind === 'frame-check-on') throw { status: 400 }
+  })
+  for (const kind of ['frame-check-on', 'frame-offset', 'frame-centered', 'question-hidden']) {
+    f.queue.enqueue(kind)
+    await f.queue.flush()
+    f.advance(1000)
+  }
+  assert.deepEqual(sent, ['frame-check-on', 'frame-offset', 'frame-centered', 'question-hidden'])
+  assert.equal(f.message(), '')
+})
 test('a late optional framing status after a human handoff does not disable future device reports', async () => {
   const sent = []
   const f = fixture(async e => {

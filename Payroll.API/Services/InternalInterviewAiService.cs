@@ -206,8 +206,10 @@ public sealed partial class InternalInterviewAiService(IInternalInterviewLanguag
             && mainQuestion.InterviewId == question.InterviewId, "The main question does not belong to this follow-up.");
         var parts = EvidenceParts(answer.Text, "A", 600);
         var rubric = EvidenceParts(criteria, "C", 240);
-        var prompt = JsonSerializer.Serialize(new {
-            task = """
+        var answerKeys = parts.Where(p => p.Value.Any(char.IsLetterOrDigit)).Select(p => p.Key).ToArray();
+        var criterionKeys = rubric.Where(p => p.Value.Any(char.IsLetterOrDigit)).Select(p => p.Key).ToArray();
+        string BuildPrompt(string guidance) => JsonSerializer.Serialize(new {
+            task = guidance + """
                 Review this submitted English, Hindi or Hinglish answer against the actual question. Use only
                 relevant saved criteria. For a follow-up, mainQuestion gives context only. Accept equivalent approaches.
                 Give one observation (at most two), under 70 words total. For skillEvidence explain WHY the stated action
@@ -215,8 +217,8 @@ public sealed partial class InternalInterviewAiService(IInternalInterviewLanguag
                 For needsHumanReview name ONE unresolved point and suggest one neutral verificationQuestion ending in ?
                 for the panel. Probe a scenario constraint, trade-off, personal contribution or measurement.
                 An omitted detail is unknown. Do not treat a claim as verified or a gap as failure.
-                Cite IDs only. answerRef must be a key from answer.parts (A1, A2, ...). criterionRef must be a
-                key from criteria (C1, C2, ...) or null if none applies. Preserve negations. Do not copy quotes.
+                Copy answerRef exactly from answer.parts keys and criterionRef from criteria keys or null if none
+                applies. Never use event numbers. Preserve negations. Do not copy quotes.
                 For a main question with criteria, classify the whole answer once in rubricBand.
                 "contradicted" = explicitly contradicts the core requirement. "limited" = relevant fragment only.
                 "partial" = some key steps supported, important gaps. "substantial" = core approach supported, minor gaps.
@@ -226,11 +228,23 @@ public sealed partial class InternalInterviewAiService(IInternalInterviewLanguag
                 """,
             mainQuestion = mainQuestion?.Text, question = new { question.Id, question.Text }, answer = new { answer.Id, parts }, criteria = rubric,
             output = new { rubricBand = "contradicted|limited|partial|substantial|complete|null", observations = new[] { new {
-                kind = "skillEvidence|needsHumanReview", note = "reason", answerRef = "A1", criterionRef = rubric.Count > 0 ? "C1" : null
+                kind = "skillEvidence|needsHumanReview", note = "reason", answerRef = answerKeys.FirstOrDefault(), criterionRef = criterionKeys.FirstOrDefault()
             } } } }, InterviewPromptJson);
+        var prompt = BuildPrompt("");
         Require(FitsInterviewPrompt(prompt), "This answer and criteria exceed the interview input limit. Review the full answer manually. No partial answer was analyzed.", 422);
         var response = await model.GenerateAsync(prompt, Instruction, ct);
-        return ValidateReview(response, question, answer, criteria, parts, rubric);
+        try { return ValidateReview(response, question, answer, criteria, parts, rubric); }
+        catch (InternalInterviewException ex) when (ex.StatusCode == 502 && ex.Message == InvalidReviewReference)
+        {
+            ct.ThrowIfCancellationRequested();
+            // Re-evaluate the same immutable sources once. Do not feed the rejected
+            // response back into the prompt or let its grade survive the retry.
+            var retry = BuildPrompt($"Invalid citation. Recheck from scratch. Allowed answerRef: {string.Join(", ", answerKeys)}. "
+                + $"Allowed criterionRef: {string.Join(", ", criterionKeys.Append("null"))}. Omit unsupported observations.\n");
+            if (!FitsInterviewPrompt(retry)) throw;
+            var corrected = await model.GenerateAsync(retry, Instruction, ct);
+            return ValidateReview(corrected, question, answer, criteria, parts, rubric);
+        }
     }
 
     private static bool FitsInterviewPrompt(string prompt) =>
