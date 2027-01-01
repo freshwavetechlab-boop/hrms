@@ -60,15 +60,16 @@ export default function InvoiceDesignerPreview({ template, issuer, serviceCharge
     }
     return [`${template.taxMode || 'GST'}${suffix(rate)}`]
   })
+  const bank = template.bankOverride ?? issuer
   const invoice: BillingInvoicePaperData = {
     clientId: template.clientId ?? 0, clientCode: '', month: placeholder('Payroll month'),
     invoiceNumber: placeholder('Invoice number'), invoiceDate: placeholder('Invoice date'),
     issuer: {
       name: filled(issuer?.name, 'Organization name'), address: filled(issuer?.address, 'Registered address'),
       pan: filled(issuer?.pan, 'PAN'), gstin: filled(issuer?.gstin, 'GSTIN'), state: filled(issuer?.state, 'State'),
-      stateCode: filled(issuer?.stateCode, 'State code'), bankName: filled(issuer?.bankName, 'Bank name'),
-      accountNumber: filled(issuer?.accountNumber, 'Account number'), ifsc: filled(issuer?.ifsc, 'IFSC'),
-      bankAddress: filled(issuer?.bankAddress, 'Bank address'),
+      stateCode: filled(issuer?.stateCode, 'State code'), bankName: filled(bank?.bankName, 'Bank name'),
+      accountNumber: filled(bank?.accountNumber, 'Account number'), ifsc: template.bankOverride ? bank?.ifsc ?? '' : filled(bank?.ifsc, 'IFSC'),
+      bankAddress: template.bankOverride ? bank?.bankAddress ?? '' : filled(bank?.bankAddress, 'Bank address'),
       email1: issuer?.email1 || (issuer?.email2 ? '' : placeholder('Billing email')), email2: issuer?.email2 || '',
     },
     template: {

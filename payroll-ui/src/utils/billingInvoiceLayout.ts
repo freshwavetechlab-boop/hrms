@@ -1,3 +1,5 @@
+export type InvoiceBank = { bankName: string; accountNumber: string; ifsc: string; bankAddress: string }
+
 export type BillingInvoiceTemplate = {
   clientId: number; billToName: string; billToAddress: string; placeOfSupply: string; gstin: string
   loaNumber: string; workOrderDate: string | null; serviceDescription: string; sac: string
@@ -6,6 +8,7 @@ export type BillingInvoiceTemplate = {
   chargeLabels?: { componentCode: string; label: string; showWhenZero: boolean }[]
   regionName?: string | null; regionLocationIds?: number[] | null; regionEmail?: string | null
   layout?: InvoiceCustomLayout | null
+  bankOverride?: InvoiceBank | null
 }
 export type BillingReportScopes = { regionMode: boolean; locations: { id: number; name: string; active: boolean }[]
   regions: { id: number; name: string; locationIds: number[] }[] }

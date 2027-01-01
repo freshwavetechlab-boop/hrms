@@ -12,6 +12,12 @@ public static class ClientBillingInvoiceEndpoints
         const string templates = "/api/client-billing/invoice-template";
         const string invoice = "/api/client-billing/invoice";
         const string adjustments = "/api/client-billing/adjustments";
+        bool CanManageBank(HttpContext context)
+        {
+            var user = currentUser(context);
+            return SelectedClientAccess.IsUnrestrictedAdministrator(user)
+                && user.Permissions.Contains("settings.manage", StringComparer.OrdinalIgnoreCase);
+        }
         app.MapGet(adjustments, (int clientId, string month, int? regionId, ReportingRepository repo, HttpContext context) =>
             Handle(context, clientId, readReport: false, manage: true, () =>
                 repo.BillingAdjustmentsAsync(clientId, month, regionId, currentUser(context).Id)));
@@ -20,17 +26,12 @@ public static class ClientBillingInvoiceEndpoints
             Handle(context, clientId, readReport: false, manage: true, () =>
                 repo.BillingAdjustmentsAsync(clientId, month, regionId, currentUser(context).Id, sheet)));
         app.MapGet(templates + "/designer", (int clientId, ReportingRepository repo, HttpContext context) =>
-            Handle(context, clientId, readReport: false, manage: true, () =>
-            {
-                var user = currentUser(context);
-                var showPayment = SelectedClientAccess.IsUnrestrictedAdministrator(user)
-                    && user.Permissions.Contains("settings.manage", StringComparer.OrdinalIgnoreCase);
-                return repo.GetInvoiceDesignerAsync(clientId, showPayment);
-            }));
+            Handle(context, clientId, readReport: false, manage: true, () => repo.GetInvoiceDesignerAsync(clientId, CanManageBank(context))));
         app.MapGet(templates, (int clientId, int? regionId, ReportingRepository repo, HttpContext context) =>
-            Handle(context, clientId, readReport: false, manage: true, () => repo.GetInvoiceTemplateAsync(clientId, regionId)));
-        app.MapPut(templates, (int clientId, int? regionId, ClientInvoiceTemplate template, ReportingRepository repo, HttpContext context) =>
-            Handle(context, clientId, readReport: false, manage: true, () => repo.SaveInvoiceTemplateAsync(clientId, template, regionId)));
+            Handle(context, clientId, readReport: false, manage: true, () => repo.GetInvoiceTemplateAsync(clientId, regionId, CanManageBank(context))));
+        app.MapPut(templates, (int clientId, int? regionId, bool? resetBankOverride, ClientInvoiceTemplate template, ReportingRepository repo, HttpContext context) =>
+            Handle(context, clientId, readReport: false, manage: true, () =>
+                repo.SaveInvoiceTemplateAsync(clientId, template, regionId, CanManageBank(context), resetBankOverride == true)));
         app.MapGet(templates + "/scopes", (int clientId, ReportingRepository repo, HttpContext context) =>
             Handle(context, clientId, readReport: false, manage: true, () => repo.GetBillingReportScopesAsync(clientId)));
         app.MapGet(invoice + "/scopes", (int clientId, ReportingRepository repo, HttpContext context) =>

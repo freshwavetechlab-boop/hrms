@@ -52,7 +52,7 @@ public partial class ReportingRepository
         var deductionReasons = (await ReadInvoiceDeductionReasonsAsync(db, tx, clientId)).Order(StringComparer.Ordinal).ToList();
         await tx.CommitAsync();
         return new(period.ToString("yyyy-MM", CultureInfo.InvariantCulture), states, components, [..rates], [..service],
-            DesignerInvoiceIssuer(org, showPayment), deductionReasons);
+            BuildInvoiceIssuer(org, showPayment), deductionReasons, showPayment);
     }
 
     private static async Task<HashSet<string>> ReadInvoiceDeductionReasonsAsync(MySqlConnection db, MySqlTransaction tx, int clientId)
@@ -65,15 +65,19 @@ public partial class ReportingRepository
         return reasons.Select(BillingReasonKey).ToHashSet(StringComparer.OrdinalIgnoreCase);
     }
 
-    private static ClientInvoiceIssuer DesignerInvoiceIssuer(OrganizationInvoiceIssuer? org, bool showPayment)
+    internal static ClientInvoiceIssuer BuildInvoiceIssuer(OrganizationInvoiceIssuer? org, bool showPayment, ClientInvoiceBank? bank = null)
     {
         var gstin = org?.Gstin?.Trim() ?? "";
-        return new ClientInvoiceIssuer(string.IsNullOrWhiteSpace(org?.LegalName) ? org?.Name ?? "" : org.LegalName,
+        var issuer = new ClientInvoiceIssuer(string.IsNullOrWhiteSpace(org?.LegalName) ? org?.Name ?? "" : org.LegalName,
             org?.RegisteredOfficeAddress ?? "", org?.Pan ?? "", gstin, org?.State ?? "",
             gstin.Length >= 2 && gstin[..2].All(char.IsAsciiDigit) ? gstin[..2] : "",
             showPayment ? org?.BankName ?? "" : "", showPayment ? org?.AccountNumber ?? "" : "",
             showPayment ? org?.IfscCode ?? "" : "", showPayment ? org?.BankBranchAddress ?? "" : "",
             showPayment ? org?.BillingEmail ?? "" : "", showPayment ? org?.SecondaryBillingEmail ?? "" : "");
+        return showPayment && bank != null ? issuer with
+        {
+            BankName = bank.BankName, AccountNumber = bank.AccountNumber, Ifsc = bank.Ifsc, BankAddress = bank.BankAddress
+        } : issuer;
     }
 
     private sealed record DesignerSalaryLine(string Code, string Name, string Category, string Method, string Expression);

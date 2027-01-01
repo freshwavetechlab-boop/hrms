@@ -22,6 +22,8 @@ public sealed record ClientInvoiceTemplate
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public ClientInvoiceLayout? Layout { get; init; }
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public ClientInvoiceBank? BankOverride { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? RegionName { get; init; }
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public List<int>? RegionLocationIds { get; init; }
@@ -29,6 +31,7 @@ public sealed record ClientInvoiceTemplate
     public string? RegionEmail { get; init; }
 }
 
+public sealed record ClientInvoiceBank(string BankName, string AccountNumber, string Ifsc, string BankAddress);
 public sealed record BillingReportLocation(int Id, string Name, bool Active);
 public sealed record BillingInvoiceRegion(int Id, string Name, IReadOnlyList<int> LocationIds);
 public sealed record BillingReportScopes(bool RegionMode, IReadOnlyList<BillingReportLocation> Locations, IReadOnlyList<BillingInvoiceRegion> Regions);

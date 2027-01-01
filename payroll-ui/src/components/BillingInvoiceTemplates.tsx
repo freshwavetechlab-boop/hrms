@@ -3,7 +3,7 @@ import { ArrowDownOutlined, ArrowUpOutlined, DeleteOutlined, PlusOutlined } from
 import { Alert, Button, Card, Checkbox, Col, Form, Input, Modal, Row, Segmented, Select, Space, Spin } from 'antd'
 import { getJsonResult, putJson } from '../services/apiClient'
 import type { BillingSalaryComponent } from '../types/payroll'
-import type { BillingInvoiceDocument, BillingInvoiceTemplate, BillingReportScopes, InvoiceCustomLayout } from '../utils/billingInvoiceLayout'
+import type { BillingInvoiceDocument, BillingInvoiceTemplate, BillingReportScopes, InvoiceBank, InvoiceCustomLayout } from '../utils/billingInvoiceLayout'
 import { PageHeaderPortal } from './layout/AppPageHeader'
 import InvoiceDesignerPreview from './InvoiceDesignerPreview'
 import DataTable from './DataTable'
@@ -16,6 +16,7 @@ type Charge = NonNullable<BillingInvoiceTemplate['chargeLabels']>[number]
 type DesignerData = {
   states: string[]; components: DesignerComponent[]; gstRates: number[]; serviceChargeLabels: string[]
   effectiveMonth: string; issuer: Partial<BillingInvoiceDocument['issuer']>
+  canManageBank?: boolean
   deductionReasons?: string[]
 }
 const sampleCharges = [
@@ -142,6 +143,37 @@ function InvoiceLayoutEditor({ value, onChange, components, deductionReasons, wa
   </div>
 }
 
+function InvoiceBankEditor({ value, onChange, saved, layout }: {
+  value?: InvoiceBank | null
+  onChange?: (bank: InvoiceBank | null) => void
+  saved?: InvoiceBank | null
+  layout?: InvoiceCustomLayout | null
+}) {
+  return <div className="invoice-layout-editor">
+    <Checkbox checked={!!value} onChange={e => onChange?.(e.target.checked
+      ? saved ?? { bankName: '', accountNumber: '', ifsc: '', bankAddress: '' } : null)}>
+      Use a different bank for this template
+    </Checkbox>
+    {layout?.showPaymentDetails === false
+      ? <Alert type="info" showIcon message="Bank details are hidden. Turn on Show bank details and billing emails in Invoice design to print them." />
+      : !value && <span>Uses the organization bank.</span>}
+    {value && <>
+      {layout?.footerNote && /\b(?:IFSC|account no\.?|account number|bank)\b/i.test(layout.footerNote) &&
+        <Alert type="warning" showIcon message="Check the footer for old bank instructions before saving." />}
+      <label>Bank name<Input autoComplete="off" value={value.bankName} maxLength={200}
+        onChange={e => onChange?.({ ...value, bankName: e.target.value })} /></label>
+      <Row gutter={[12, 8]}>
+        <Col xs={24} md={12}><label>Account number<Input autoComplete="off" value={value.accountNumber} maxLength={100}
+          onChange={e => onChange?.({ ...value, accountNumber: e.target.value })} /></label></Col>
+        <Col xs={24} md={12}><label>IFSC code<Input autoComplete="off" value={value.ifsc} maxLength={11}
+          onChange={e => onChange?.({ ...value, ifsc: e.target.value.toUpperCase() })} /></label></Col>
+      </Row>
+      <label>Branch address<Input.TextArea rows={2} value={value.bankAddress} maxLength={1000}
+        onChange={e => onChange?.({ ...value, bankAddress: e.target.value })} /></label>
+    </>}
+  </div>
+}
+
 export default function BillingInvoiceTemplates() {
   const prompt = 'Select a client to configure its invoice template.'
   return <WorkflowClientScope workspace="billing-template" preference="billing.templates" testId="invoice-template-client"
@@ -203,7 +235,8 @@ function TemplateEditor({ clientId }: { clientId: number }) {
       })
       setDesigner(data)
       setAutomaticTax(!saved.taxMode)
-      const initial = { ...saved, layout: saved.layout ?? null, wageComponentCode: wageCode, wageRateLabel: saved.wageRateLabel || 'Rate',
+      const initial = { ...saved, layout: saved.layout ?? null, bankOverride: saved.bankOverride ?? null,
+        wageComponentCode: wageCode, wageRateLabel: saved.wageRateLabel || 'Rate',
         chargeLabels: !saved.restrictChargeLines && !saved.chargeLabels?.length ? defaults : structuredClone(saved.chargeLabels ?? []),
         taxMode: saved.taxMode || defaultTaxMode(saved.placeOfSupply, data.issuer.state) }
       setSavedTemplate(isNew ? initial : saved)
@@ -216,12 +249,13 @@ function TemplateEditor({ clientId }: { clientId: number }) {
     if (!designer || loading || saving) return
     setSaving(true)
     setError('')
-    const result = await putJson(url + query, { ...values, clientId, revision: savedTemplate?.revision ?? 0, restrictChargeLines: true,
+    const resetBank = designer.canManageBank && savedTemplate?.bankOverride && values.bankOverride === null
+    const result = await putJson(url + query + (resetBank ? '&resetBankOverride=true' : ''), { ...values, clientId, revision: savedTemplate?.revision ?? 0, restrictChargeLines: true,
       workOrderDate: values.workOrderDate || null }, null as BillingInvoiceTemplate | null, { toast: false })
     setSaving(false)
     if (result.ok && result.data) {
       setSavedTemplate(result.data)
-      form.setFieldsValue({ ...structuredClone(result.data), layout: result.data.layout ?? null })
+      form.setFieldsValue({ ...structuredClone(result.data), layout: result.data.layout ?? null, bankOverride: result.data.bankOverride ?? null })
       void getJsonResult<BillingReportScopes | null>(url + '/scopes' + clientQuery, null, { loader: false })
         .then(reply => { if (reply.ok && reply.data) setScopes(reply.data) })
       toast.success('Invoice template saved.')
@@ -305,6 +339,15 @@ function TemplateEditor({ clientId }: { clientId: number }) {
                 <Input maxLength={100} placeholder="Rate" /></Form.Item></Col>
             </Row>
           </Card>
+          {designer?.canManageBank && <Card size="small" title="Invoice bank">
+            <Form.Item name="bankOverride" rules={[{ validator: async (_, bank?: InvoiceBank | null) => {
+              if (!bank) return
+              if (!bank.bankName.trim() || !bank.accountNumber.trim()) throw new Error('Enter the bank name and account number.')
+              if (!/^[A-Z]{4}0[A-Z0-9]{6}$/.test(bank.ifsc.trim())) throw new Error('Enter a valid 11-character IFSC code.')
+            } }]}>
+              <InvoiceBankEditor saved={savedTemplate?.bankOverride} layout={values?.layout} />
+            </Form.Item>
+          </Card>}
           <Card size="small" title="Charge labels on the invoice">
             <Form.Item name="chargeLabels" rules={[{ validator: (_, rows: Charge[] = []) => rows.every(row => row.label.trim())
               ? Promise.resolve() : Promise.reject(new Error('Enter a printed label for each selected charge.')) }]}>

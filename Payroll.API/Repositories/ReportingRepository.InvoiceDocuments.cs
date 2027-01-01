@@ -2,6 +2,7 @@ using System.Globalization;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using Dapper;
 using MySqlConnector;
 using Payroll.API.Models;
@@ -35,14 +36,36 @@ public partial class ReportingRepository
             BillToAddress = string.IsNullOrWhiteSpace(template.BillToAddress) ? client.Address : template.BillToAddress };
     }
 
-    public async Task<ClientInvoiceTemplate> GetInvoiceTemplateAsync(int clientId, int? regionId = null)
+    internal static ClientInvoiceTemplate TemplateForEditor(ClientInvoiceTemplate template, bool canManageBank) =>
+        canManageBank ? template : template with { BankOverride = null };
+
+    internal static ClientInvoiceBank? ResolveBankEdit(ClientInvoiceBank? previous, ClientInvoiceBank? requested,
+        bool canManageBank, bool reset)
+    {
+        // An older or restricted editor can save the rest of the template without clearing its bank.
+        if (!reset && requested == null) return previous;
+        if (!canManageBank) throw new UnauthorizedAccessException("You cannot change invoice bank details.");
+        if (requested == null) return null;
+        if (reset) throw new ArgumentException("Choose either the organization bank or a template bank.");
+        var bank = new ClientInvoiceBank(requested.BankName?.Trim() ?? "", requested.AccountNumber?.Trim() ?? "",
+            requested.Ifsc?.Trim().ToUpperInvariant() ?? "", requested.BankAddress?.Trim() ?? "");
+        if (bank.BankName.Length is 0 or > 200 || bank.AccountNumber.Length is 0 or > 100 || bank.BankAddress.Length > 1000)
+            throw new ArgumentException("Check the bank name, account number and branch address.");
+        if (!Regex.IsMatch(bank.Ifsc, @"^[A-Z]{4}0[A-Z0-9]{6}$"))
+            throw new ArgumentException("Enter a valid 11-character IFSC code.");
+        return bank;
+    }
+
+    public async Task<ClientInvoiceTemplate> GetInvoiceTemplateAsync(int clientId, int? regionId = null, bool canManageBank = false)
     {
         await using var db = Connection();
         var client = await ReadInvoiceClient(db, null, clientId) ?? throw new KeyNotFoundException("Select an active client.");
-        return regionId is int id ? await ResolveRegionalTemplate(db, null, client, clientId, id) : ResolveInvoiceTemplate(client, clientId);
+        var template = regionId is int id ? await ResolveRegionalTemplate(db, null, client, clientId, id) : ResolveInvoiceTemplate(client, clientId);
+        return TemplateForEditor(template, canManageBank);
     }
 
-    public async Task<ClientInvoiceTemplate> SaveInvoiceTemplateAsync(int clientId, ClientInvoiceTemplate template, int? regionId = null)
+    public async Task<ClientInvoiceTemplate> SaveInvoiceTemplateAsync(int clientId, ClientInvoiceTemplate template, int? regionId = null,
+        bool canManageBank = false, bool resetBankOverride = false)
     {
         if (template.ClientId != 0 && template.ClientId != clientId) throw new ArgumentException("Select the same client for this template.");
         static string Field(string? value, int max)
@@ -110,6 +133,7 @@ public partial class ReportingRepository
         if (addedReasons.Count > 0 && !addedReasons.All((await ReadInvoiceDeductionReasonsAsync(db, tx, clientId)).Contains))
             throw new ArgumentException("Choose deduction reasons configured in this client's billing rules.");
         cleaned = cleaned with { Revision = template.Revision + 1,
+            BankOverride = ResolveBankEdit(previous.BankOverride, template.BankOverride, canManageBank, resetBankOverride),
             BillToName = !regionId.HasValue && cleaned.BillToName == client.Name.Trim() ? "" : cleaned.BillToName,
             BillToAddress = !regionId.HasValue && cleaned.BillToAddress == client.Address.Trim() ? "" : cleaned.BillToAddress };
         var json = JsonSerializer.Serialize(cleaned, InvoiceJson);
@@ -123,7 +147,7 @@ public partial class ReportingRepository
         else await db.ExecuteAsync("UPDATE clients SET InvoiceTemplateJson=JSON_SET(CAST(@json AS JSON),'$.regionTemplates',COALESCE(JSON_EXTRACT(InvoiceTemplateJson,'$.regionTemplates'),JSON_OBJECT())) WHERE Id=@clientId",
             new { clientId, json }, tx);
         await tx.CommitAsync();
-        return regionId.HasValue ? cleaned : ResolveInvoiceTemplate(client with { TemplateJson = json }, clientId);
+        return TemplateForEditor(regionId.HasValue ? cleaned : ResolveInvoiceTemplate(client with { TemplateJson = json }, clientId), canManageBank);
 
         static ClientInvoiceLayout? CleanLayout(ClientInvoiceLayout? layout)
         {
@@ -290,12 +314,7 @@ public partial class ReportingRepository
         var template = request.RegionId is int region ? regions[region] : ResolveInvoiceTemplate(client, clientId);
         await CheckInvoiceCoverage(db, tx, clientId, month, request.RegionId, template);
         var org = await OrganizationRepository.GetInvoiceIssuerAsync(db, tx, request.ApplySeal);
-        var gstin = org?.Gstin?.Trim() ?? "";
-        var issuer = new ClientInvoiceIssuer(string.IsNullOrWhiteSpace(org?.LegalName) ? org?.Name ?? "" : org.LegalName,
-            org?.RegisteredOfficeAddress ?? "", org?.Pan ?? "", gstin, org?.State ?? "",
-            gstin.Length >= 2 && gstin[..2].All(char.IsAsciiDigit) ? gstin[..2] : "",
-            org?.BankName ?? "", org?.AccountNumber ?? "", org?.IfscCode ?? "", org?.BankBranchAddress ?? "",
-            org?.BillingEmail ?? "", org?.SecondaryBillingEmail ?? "");
+        var issuer = BuildInvoiceIssuer(org, template.Layout?.ShowPaymentDetails != false, template.BankOverride);
         var ledger = new InvoiceLedger(template.WageComponentCode, template.ChargeLabels, template.Layout?.ShowEmployeeBreakdown != false);
         await ReadClientBillingAsync(db, tx, new ReportFilter { ClientId = clientId, Month = month, BillingRegionId = request.RegionId }, true, ledger);
         if (ledger.PayRunIds.Count == 0)
@@ -333,7 +352,8 @@ public partial class ReportingRepository
         var groups = ledger.Groups();
         var taxLines = ledger.Taxes(template.TaxMode);
         var taxes = taxLines.Select(t => new ClientInvoiceAmount(t.Label, t.Amount)).ToList();
-        var document = new ClientInvoiceDocument(clientId, client.Code, month, number, date, issuer, template, groups, ledger.Manpower,
+        // Freeze the resolved payment instructions once on the issuer for PDF, Excel and email copies.
+        var document = new ClientInvoiceDocument(clientId, client.Code, month, number, date, issuer, template with { BankOverride = null }, groups, ledger.Manpower,
             groups.Sum(g => g.Attendance), groups.Sum(g => g.Amount), ledger.Charges(template.RestrictChargeLines), ledger.GrandTotal - taxes.Sum(t => t.Amount),
             taxes, ledger.GrandTotal, seal) { RegionId = request.RegionId };
         if (template.Layout is { } layout)
