@@ -48,7 +48,6 @@
 .fm-choices input { flex:none; width:16px; height:16px; margin:2px 0 0; align-self:flex-start; accent-color:#086bc1; }
 .fm-choices b { flex:none; }
 .fm-choices span { flex:1; min-width:0; }
-.fm-turn:has(.fm-choices) :is(.fm-conversation,.fm-answer-prefs) { display:inline-flex; align-items:center; max-width:100%; margin:8px 10px 0 0; }
 .fm-choices label:has(input:checked),.fm-panel-choices li.selected { color:#074980; background:#e5f3ff; border-color:#0f78cf; }
 .fm-choices label:has(input:focus-visible) { outline:2px solid #086bc1; outline-offset:2px; }
 .fm-choices:disabled label { cursor:default; }
@@ -56,32 +55,88 @@
 .fm-panel-choices { padding-inline-start:24px; }
 .fm-panel-choices li { padding:6px; border-radius:8px; }
 .fm-panel-choices li::marker,.fm-choices b { color:#075caa; font-weight:650; }
-.fm-voice-bar { justify-content:space-between; padding:8px 12px; color:#084a89; background:#d7ebff; border-radius:12px; font-weight:600; font-size:13px; }
-.fm-voice-bar button { border:0; color:#075698; font:inherit; background:#ffffffc9; border-radius:8px; padding:5px 10px; cursor:pointer; }
-.fm-voice-state > span { display:flex; align-items:center; gap:3px; height:22px; }
-.fm-voice-state i { width:3px; height:6px; border-radius:4px; background:currentColor; }
-.fm-voice-state.listening { color:#006858; }
-.fm-voice-state:is(.speaking,.listening,.transcribing,.loading) i { animation:fm-speech .72s ease-in-out infinite alternate; }
-.fm-voice-state i:nth-child(2n) { animation-delay:-.38s; }
-.fm-voice-state i:nth-child(3n) { animation-delay:-.65s; }
-@keyframes fm-speech { to { height:21px } }
-.fm-voice-bar { flex-wrap:wrap; }
-.fm-voice-state.clarifying i { animation:fm-speech .72s ease-in-out infinite alternate; }
-.fm-simpler { background:#e0f6f3; color:#154f56; border-inline-start:3px solid #169183; border-radius:10px; padding:10px 12px; margin:10px 0; }
-.fm-simpler strong { display:block; font-size:12px; margin-bottom:4px; }
-.fm-conversation { display:flex; flex-wrap:wrap; gap:7px; margin:10px 0; }
-.fm-conversation select,.fm-turn .fm-conversation .fm-action {
-  cursor:pointer; max-width:100%; color:#104676; border:1px solid #b6d3ef; border-radius:10px;
-  background:linear-gradient(180deg,#fff,#e6f2ff); padding:7px 9px; font:600 13px/1.4 "Segoe UI",sans-serif;
-  box-shadow:0 2px 4px #18466c0d;
+.fm-candidate-turn {
+  padding:16px;
+  min-height:0;
+  scrollbar-gutter:stable;
 }
-.fm-conversation :disabled { opacity:.55; cursor:default; }
-.fm-conversation :focus-visible { outline:2px solid #0869b6; outline-offset:2px; }
-.fm-turn .fm-conversation button { flex:auto; }
-.fm-answer-prefs { gap:8px 14px; font-size:12px; }
-.fm-answer-prefs label { gap:6px; cursor:pointer; }
-.fm-shell .fm-answer-prefs input[type=checkbox] { width:15px; height:15px; margin:0; }
+.fm-candidate-turn:has(.fm-draft) {
+  display:flex;
+  flex-direction:column;
+  align-items:stretch;
+  flex:1;
+  container-type:size;
+}
+.fm-candidate-turn > * { flex:none; }
+.fm-candidate-turn .fm-turn-label { align-self:flex-start; }
+.fm-candidate-turn .fm-question-copy {
+  min-height:2.9em;
+  flex:0 1 auto;
+  overflow:auto;
+  scrollbar-width:thin;
+  overscroll-behavior:contain;
+  margin:10px 0;
+}
+.fm-candidate-turn .fm-question-copy h2 { margin:0; }
+.fm-candidate-turn .fm-voice-bar { flex-wrap:wrap; gap:6px; }
+.fm-voice-bar button,.fm-draft .fm-clear {
+  display:inline-flex; align-items:center; justify-content:center; cursor:pointer;
+  color:#135698; font:600 13px/1.3 "Segoe UI",sans-serif;
+  border:1px solid #c8dff5; border-radius:10px; background:#ffffffc7; padding:6px 10px; min-height:34px;
+}
+.fm-voice-bar button:enabled:hover,.fm-draft .fm-clear:enabled:hover { background:#dceeff; }
+.fm-voice-bar .fm-voice-options { margin-left:auto; width:35px; padding:5px; }
+.fm-voice-bar button:disabled,.fm-draft .fm-clear:disabled { opacity:.58; cursor:default; }
+.fm-turn dialog.fm-voice-settings { width:min(420px,92vw); max-height:90dvh; overflow:auto; }
+.fm-voice-settings .fm-conversation { display:grid; gap:12px; margin-bottom:16px; }
+.fm-conversation label { display:grid; gap:5px; min-width:0; font-weight:600; }
+.fm-conversation select {
+  cursor:pointer; width:100%; min-width:0; color:#104676; border:1px solid #b6d3ef; border-radius:10px;
+  background:linear-gradient(180deg,#fff,#e6f2ff); padding:9px; font:600 14px/1.4 "Segoe UI",sans-serif;
+}
+.fm-voice-settings .fm-answer-prefs { display:grid; gap:10px; font-size:14px; }
+.fm-answer-prefs label { gap:8px; cursor:pointer; }
+.fm-shell .fm-answer-prefs input[type=checkbox] { width:17px; height:17px; margin:0; }
 .fm-answer-prefs label:has(input:disabled) { color:#58697a; cursor:default; }
+.fm-candidate-turn :is(button,select,textarea):focus-visible { outline:2px solid #0873ce; outline-offset:2px; }
+.fm-candidate-turn .fm-draft {
+  display:grid; gap:8px; padding:14px; margin:14px 0 0; min-width:0;
+  border-color:#bcdcf7; background:linear-gradient(152deg,#fff 60%,#f3faff);
+  box-shadow:0 6px 16px #0b488510,inset 0 1px 2px white;
+}
+.fm-dictate { display:flex; align-items:center; justify-content:space-between; gap:5px; flex-wrap:wrap; margin-bottom:4px; }
+.fm-dictate .pilot-dictation { --mic-size:40px; font-size:15px; }
+.fm-dictate .pilot-mic-toggle { padding-right:11px; gap:10px; }
+.fm-dictate .pilot-mic-toggle .pilot-mic-orb svg { width:60%; height:60%; }
+.fm-dictate .pilot-mic-time { font-size:13px; }
+.fm-dictate .pilot-mic-bar { border-color:#9acdf9; box-shadow:0 3px 6px #0264ba1b,inset 0 1px 1px #fff; }
+.fm-dictate .pilot-mic-bar:has(:enabled:hover) { border-color:#2189df; }
+.fm-dictate .fm-voice-state { gap:6px; font-size:12px; font-weight:600; color:#476987; }
+.fm-dictate .fm-voice-state i { width:7px; height:7px; border-radius:50%; background:#3388d2; }
+.fm-dictate .fm-voice-state:is(.idle,.listening) i { background:#00987e; }
+.fm-dictate .fm-voice-state.muted i { background:#bb5546; }
+.fm-draft .fm-draft-heading { margin:0; font-size:13px; }
+.fm-draft .fm-clear { flex:none; align-self:stretch; }
+.fm-draft textarea { display:block; min-width:0; box-sizing:border-box; height:clamp(72px,17cqh,136px); margin:0; resize:none; }
+.fm-draft textarea[readonly] { background:#f0f8ff; }
+.fm-turn .fm-draft footer { margin:0; }
+.fm-turn .fm-draft footer .fm-primary { font-size:15px; }
+@container (height < 445px) {
+  .fm-candidate-turn .fm-draft { padding:8px; gap:4px; margin-top:8px; }
+  .fm-candidate-turn .fm-question-copy { margin:6px 0; }
+  .fm-candidate-turn .fm-question-copy h2 { font-size:16px; line-height:1.35; }
+  .fm-dictate .pilot-dictation { --mic-size:34px; font-size:14px; }
+  .fm-dictate { margin:0; }
+  .fm-turn .fm-draft textarea { height:60px; padding:7px; }
+  .fm-candidate-turn .fm-draft:has(footer) small { display:none; }
+}
+@container (height < 345px) {
+  .fm-candidate-turn .fm-draft .fm-draft-heading { position:absolute; clip-path:inset(50%); }
+  .fm-candidate-turn .fm-draft small { display:none; }
+  .fm-candidate-turn .fm-voice-bar button { min-height:30px; padding-block:4px; }
+  .fm-turn .fm-draft textarea { height:48px; }
+  .fm-turn .fm-draft footer .fm-primary { padding-block:5px; min-height:34px; font-size:14px; }
+}
 @media (max-width:1200px) {
   .fm-call .iv-call-body:has(.fm-interviewer) .fm-rail { position:absolute; z-index:7; width:min(390px,100%); top:0; bottom:0; right:0; box-shadow:0 5px 24px #0003; }
 }
@@ -97,7 +152,7 @@
   .fm-answer-box { padding:10px; margin:10px 0 0; }
   .fm-answer-box textarea { height:60px; }
   .fm-turn .fm-answer-box { margin-top:8px; }
-  .fm-turn .fm-answer-box footer,.fm-turn .fm-conversation,.fm-turn .fm-answer-prefs { margin-top:7px; }
+  .fm-turn .fm-choices + footer { margin-top:7px; }
 }
 @media (max-height:500px) {
   .fm-interviewer { flex-basis:48%; }
@@ -105,6 +160,6 @@
   .fm-interviewer .fm-pilot { display:none; }
   .fm-turn { padding:12px; }
 }
-@media (prefers-reduced-motion:reduce) {
-  .fm-voice-state i { animation:none!important; }
+@media (max-width:760px) and (orientation:portrait) and (max-height:800px) {
+  .fm-interviewer:has(.fm-draft) { flex-basis:75%; }
 }

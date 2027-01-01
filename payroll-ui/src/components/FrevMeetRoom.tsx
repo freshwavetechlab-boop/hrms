@@ -156,10 +156,14 @@ export default function FrevMeetRoom(props: Props) {
         try { event = JSON.parse(data) } catch { return }
         if (event?.type === 'ready' && !own) {
           const roster = readPeers(event.peers)
-          if (!roster?.some(p => p.slot === event.slot)) return fail('FrevMeet could not verify your seat.')
+          const local = roster?.find(p => p.slot === event.slot)
+          if (!roster || !local) return fail('FrevMeet could not verify your seat.')
           window.clearTimeout(watchdog)
           stable = window.setTimeout(() => { attempts = 0 }, 12000)
           own = event.slot
+          // The microphone starts closed on every new transport. Its own media
+          // callback is authoritative even if a late roster has a stale mute bit.
+          local.muted = true
           current = roster
           setPeers(roster); setSelf(own); setStatus('Connected')
           latest.current.onEvent('media-connected')
@@ -219,7 +223,9 @@ export default function FrevMeetRoom(props: Props) {
         if (!own || !event) return
         if (event.type === 'roster') {
           const next = readPeers(event.peers)
-          if (!next?.some(p => p.slot === own)) return fail('Your seat is no longer active.')
+          const local = next?.find(p => p.slot === own)
+          if (!next || !local) return fail('Your seat is no longer active.')
+          local.muted = !media.current?.microphoneActive
           const activeSlots = new Set(next.map(peer => peer.slot))
           const activeTile = (id: string) => activeSlots.has(Number(id.split('-')[0]))
           setPin(id => activeTile(id) ? id : '')
@@ -252,17 +258,25 @@ export default function FrevMeetRoom(props: Props) {
     return () => { stopped = true; window.clearInterval(clockTimer); window.clearTimeout(timer); release() }
   }, [props.grant])
 
-  const mic = async () => {
+  const enableMicrophone = async (signal?: AbortSignal) => {
     const call = media.current
-    if (!connected || !call || busy) return
+    if (!connected || !call || busy || signal?.aborted) return false
+    if (call.microphoneActive) return true
     setBusy(true)
     try {
-      if (me?.muted) await call.unmute()
-      else call.mute()
+      await call.unmute()
+      if (media.current !== call) return false
+      if (signal?.aborted) { call.mute(); return false }
+      return call.microphoneActive
     } catch (error) {
-      if (media.current === call) { setJoinWithMic(false); setIssue({ kind: 'microphone', error }) }
+      if (media.current === call && !signal?.aborted) { setJoinWithMic(false); setIssue({ kind: 'microphone', error }) }
+      return false
     }
     finally { if (media.current === call) setBusy(false) }
+  }
+  const mic = () => {
+    if (media.current?.microphoneActive) media.current.mute()
+    else void enableMicrophone()
   }
   const video = async (source: VideoSource) => {
     const call = media.current
@@ -351,7 +365,7 @@ export default function FrevMeetRoom(props: Props) {
     {notice && <button className="fm-feedback" onClick={() => setNotice('')}>{notice} ×</button>}
     {connected && issue && <MeetingAccessHelp entireScreen={props.guide?.candidate} issue={issue} close={() => setIssue(undefined)} retry={() => {
       const { kind } = issue
-      if (kind === 'microphone' && me?.muted) void mic()
+      if (kind === 'microphone' && me?.muted) void enableMicrophone()
       if ((kind === 'screen' || kind === 'camera') && capture[kind] === 'off') void video(kind)
     }}/>}
     <div className="iv-call-body">
@@ -376,7 +390,8 @@ export default function FrevMeetRoom(props: Props) {
       </div>}
       {connected && audioSession && props.interviewer &&
         (!props.interviewer.candidate || (capture.screen === 'active' && capture.camera === 'active')) && <FrevMeetInterviewer {...props.interviewer}
-        media={audioSession} pilotStage={pilotStage} blocked={blocked} muted={me?.muted !== false}/>}
+        media={audioSession} pilotStage={pilotStage} blocked={blocked} muted={me?.muted !== false}
+        speaking={!!speaking[self]} enableMicrophone={enableMicrophone}/>}
       {pane && <aside className="iv-rail fm-rail" aria-label={pane}>
         <div className="iv-rail-title"><strong>{pane}</strong><CallButton icon="close" label="Close panel" onClick={() => setPane(undefined)}/></div>
         <div className="fm-scroll">
@@ -397,7 +412,7 @@ export default function FrevMeetRoom(props: Props) {
       </aside>}
     </div>
     <div className="fm-controls">
-      <CallButton icon={me?.muted ? 'micOff' : 'mic'} tone={me?.muted ? 'off' : ''} label={me?.muted ? 'Turn on microphone' : 'Mute microphone'} disabled={!connected || busy} onClick={() => void mic()}/>
+      <CallButton icon={me?.muted ? 'micOff' : 'mic'} tone={me?.muted ? 'off' : ''} label={me?.muted ? 'Turn on microphone' : 'Mute microphone'} disabled={!connected || busy} onClick={mic}/>
       <SpeakerButton disabled={!connected}/>
       <CallButton icon={capture.camera === 'off' ? 'cameraOff' : 'camera'} tone={capture.camera === 'off' ? 'off' : ''} label={capture.camera === 'off' ? 'Turn on camera' : 'Turn camera off'} disabled={!connected || busy} onClick={() => void video('camera')}/>
       <CallButton icon="present" label={capture.screen === 'off' ? 'Present now' : 'Stop presenting'} tone={capture.screen !== 'off' ? 'active' : ''} disabled={!connected} onClick={() => void video('screen')}/>

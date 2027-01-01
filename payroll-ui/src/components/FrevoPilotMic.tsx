@@ -1,9 +1,8 @@
 import { useEffect, useRef, useState } from 'react'
-import { CloseOutlined, DownOutlined } from '@ant-design/icons'
+import { DownOutlined } from '@ant-design/icons'
 import { getJsonResult } from '../services/apiClient'
 import { watchInterviewMicrophone } from '../services/interviewDeviceCheck'
-import { CallIcon, VoiceRipples } from './InterviewControls'
-import './FrevoPilotMic.css'
+import FrevoPilotMicBar from './FrevoPilotMicBar'
 
 type Props = {
   purpose?: 'hiring' | 'analytics' | 'assistant'
@@ -33,27 +32,30 @@ function release(s: Session) {
 }
 
 // Dictation fills an editable field. Sending the prompt always stays a separate user action.
-export default function FrevoPilotMic({ purpose = 'assistant', clientId, value, onChange, disabled, maxLength = 2000, onBusy }: Props) {
-  const [phase, setPhase] = useState<'idle' | 'opening' | 'listening' | 'transcribing'>('idle')
+export default function FrevoPilotMic(props: Props) {
   const [language, setLanguage] = useState('en')
+  // Keep the language, but never carry a pending recording across clients or contexts.
+  const scope = [props.clientId, props.purpose ?? 'assistant', !!props.disabled].join('-')
+  return <PromptRecorder key={scope} {...props} language={language} setLanguage={setLanguage}/>
+}
+
+function PromptRecorder({ purpose = 'assistant', clientId, value, onChange, disabled, maxLength = 2000, onBusy, language, setLanguage }:
+  Props & { language: string; setLanguage: (language: string) => void }) {
+  const [phase, setPhase] = useState<'idle' | 'opening' | 'listening' | 'transcribing'>('idle')
   const [speaking, setSpeaking] = useState(false)
   const [seconds, setSeconds] = useState(0)
   const [error, setError] = useState('')
   const session = useRef<Session | null>(null)
   const current = useRef({ value, onChange, onBusy })
   useEffect(() => { current.current = { value, onChange, onBusy } }, [value, onChange, onBusy])
-  useEffect(() => {
-    setPhase('idle')
-    setError('')
-    return () => {
-      const s = session.current
-      if (!s) return
-      session.current = null
-      s.controller.abort()
-      release(s)
-      current.current.onBusy?.(false)
-    }
-  }, [clientId, purpose, disabled])
+  useEffect(() => () => {
+    const s = session.current
+    if (!s) return
+    session.current = null
+    s.controller.abort()
+    release(s)
+    current.current.onBusy?.(false)
+  }, [])
 
   function finish(s: Session, problem = '') {
     if (session.current !== s) return
@@ -141,34 +143,15 @@ export default function FrevoPilotMic({ purpose = 'assistant', clientId, value, 
     }
   }
 
-  const listening = phase === 'listening'
-  const active = phase !== 'idle'
-  const status = phase === 'opening' ? 'Allow mic…' : phase === 'transcribing' ? 'Transcribing…' : ''
-  return <span className="pilot-dictation" data-phase={phase}>
-    <span className="pilot-mic-bar">
-      <button type="button" className="pilot-mic-toggle" disabled={disabled || (active && !listening)}
-        aria-label={listening ? 'Stop and transcribe' : status || 'Dictate with FrevoPilot'}
-        title={listening ? 'Stop recording and fill the text field' : status || 'Speak for up to 45 seconds'}
-        onClick={() => { if (session.current) stop(session.current); else void start() }}>
-        <span className="pilot-mic-orb" aria-hidden="true">
-          {listening && speaking && <VoiceRipples />}
-          {listening ? <span className="pilot-mic-stop" /> : phase === 'transcribing'
-            ? <span className="pilot-mic-wave"><i/><i/><i/><i/><i/></span> : <CallIcon icon="mic" />}
-        </span>
-        {listening && <>Stop <span className="pilot-mic-time">0:{String(seconds).padStart(2, '0')}</span></>}
-        {status && <span>{status}</span>}
-      </button>
-      {active ? <button type="button" className="pilot-mic-cancel" aria-label="Cancel dictation"
-        title={listening ? 'Discard recording' : 'Cancel dictation'} onClick={() => session.current && finish(session.current)}>
-        <CloseOutlined />
-      </button> : <span className="pilot-mic-language">
-        <select aria-label="Dictation language" value={language} disabled={disabled} onChange={e => setLanguage(e.target.value)}>
-          <option value="en">EN</option><option value="hi">हिंदी</option>
-        </select>
-        <DownOutlined aria-hidden="true" />
-      </span>}
+  return <FrevoPilotMicBar phase={phase} speaking={speaking} disabled={disabled} error={error}
+    time={'0:' + String(seconds).padStart(2, '0')}
+    onToggle={() => { if (session.current) stop(session.current); else void start() }}
+    onCancel={() => { if (session.current) finish(session.current) }}>
+    <span className="pilot-mic-language">
+      <select aria-label="Dictation language" value={language} disabled={disabled} onChange={e => setLanguage(e.target.value)}>
+        <option value="en">EN</option><option value="hi">हिंदी</option>
+      </select>
+      <DownOutlined aria-hidden="true" />
     </span>
-    <span className="pilot-mic-status" role="status">{listening ? 'Recording' : status}</span>
-    {error && <small role="alert">{error}</small>}
-  </span>
+  </FrevoPilotMicBar>
 }

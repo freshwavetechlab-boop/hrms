@@ -11,7 +11,8 @@ import type { InterviewSessionClient } from '../services/internalInterviewServic
 import type { FrevMeetMedia } from '../services/frevMeetMedia'
 import { interviewTurn, interruptOnSpeech, recordMeetingAnswer, type AnswerRecording } from '../services/frevMeetInterview'
 import { validInterviewChoices } from '../services/interviewChoices'
-import { CallIcon } from './InterviewControls'
+import FrevoPilotMicBar from './FrevoPilotMicBar'
+import MeetingPrompt from './MeetingPrompt'
 import './FrevMeetInterviewer.css'
 
 export type MeetInterview = {
@@ -27,8 +28,12 @@ export type MeetInterview = {
   takeControl?: () => void
 }
 
-type Props = MeetInterview & { media: FrevMeetMedia; muted: boolean; blocked: boolean; pilotStage?: HTMLDivElement | null }
-type Phase = 'idle' | 'loading' | 'clarifying' | 'speaking' | 'listening' | 'transcribing'
+type Props = MeetInterview & {
+  media: FrevMeetMedia; muted: boolean; blocked: boolean; speaking: boolean
+  enableMicrophone: (signal: AbortSignal) => Promise<boolean>
+  pilotStage?: HTMLDivElement | null
+}
+type Phase = 'idle' | 'loading' | 'clarifying' | 'speaking' | 'opening' | 'listening' | 'transcribing'
 const clock = (seconds: number) => Math.floor(seconds / 60) + ':' + String(seconds % 60).padStart(2, '0')
 
 export default function FrevMeetInterviewer(props: Props) {
@@ -57,15 +62,15 @@ export default function FrevMeetInterviewer(props: Props) {
     {/* Keep the renderer and its rig alive while the keyed question form resets. */}
     {candidate && props.pilotStage && createPortal(<InterviewAvatar {...delivery}
       phase={active ? delivery.phase : finished ? 'idle' : 'loading'} onReady={setAvatarReady}/>, props.pilotStage)}
-    <div className="fm-turn" key={question?.id}>
+    <div className={candidate && active ? 'fm-turn fm-candidate-turn' : 'fm-turn'} key={question?.id}>
       {!candidate && <InterviewActivitySummary view={view} events={events}/>}
       <span className="fm-turn-label">{status}{!finished && question?.questionType === 'MCQ' && ' · Multiple choice'}</span>
-      <div aria-live="polite">
+      {!(candidate && active) && <div className="fm-question-copy" aria-live="polite">
         {finished ? <p>Thank you. The panel can now continue or end the interview.</p>
           : question ? <h2 lang={view.configuration.language}>{question.text}</h2>
           : <p>{candidate ? 'Your first question will appear here.' : 'Waiting for the candidate to connect and the first question to arrive.'}</p>}
-      </div>
-      {candidate && active && <CandidateTurn key={String(view.speechEnabled)} {...props} present={setDelivery} question={question} listenNext={listenNext}
+      </div>}
+      {candidate && active && <CandidateTurn key={String(view.speechEnabled && view.transcriptionConsent)} {...props} present={setDelivery} question={question} listenNext={listenNext}
         avatarReady={avatarReady}
         interruptible={interruptible} setInterruptible={setInterruptible}
         rate={rate} setRate={setRate} preferDevice={preferDevice} setPreferDevice={setPreferDevice}
@@ -111,11 +116,12 @@ function CandidateTurn(props: TurnProps) {
   const mcq = question.questionType === 'MCQ' || view.configuration.questionFormat === 'MCQ'
   const voiceAnswer = speech && !mcq
   const [phase, setPhase] = useState<Phase>('idle')
+  const [settings, setSettings] = useState(false)
   const [error, setError] = useState('')
   const [remaining, setRemaining] = useState(view.configuration.answerSeconds)
   const pending = useRef<AbortController | null>(null)
   const recording = useRef<AnswerRecording | null>(null)
-  const cache = useRef<{ original?: Blob; simpler?: Blob }>({})
+  const cache = useRef<{ original?: Blob; simpler?: Blob; explanation?: string }>({})
   const [simpler, setSimpler] = useState('')
   const [explaining, setExplaining] = useState(false)
   const language = view.configuration.language
@@ -126,7 +132,7 @@ function CandidateTurn(props: TurnProps) {
   const pose = useRef(0)
   const { present } = props
   useLayoutEffect(() => {
-    present({ phase, level, pose, gesture: explaining ? 'explain' : question.questionEventId ? 'follow-up' : 'invite' })
+    present({ phase: phase === 'opening' ? 'loading' : phase, level, pose, gesture: explaining ? 'explain' : question.questionEventId ? 'follow-up' : 'invite' })
   }, [present, phase, explaining, question.questionEventId])
   const mouth = (amount: number, shape = 0) => { level.current = amount; pose.current = shape }
   const local = voice && props.preferDevice && media.canUseDeviceVoice
@@ -156,14 +162,21 @@ function CandidateTurn(props: TurnProps) {
     stop()
     setError(problem instanceof Error ? problem.message : mcq ? 'Audio unavailable. Select an option below.' : 'Audio unavailable. You can type your answer.')
   }
-  const start = (onset?: Int16Array[]) => {
+  const start = async (onset?: Int16Array[], manual = false) => {
     const current = latest.current
-    if (!voiceAnswer || current.muted || current.text || current.busy || recording.current) return
+    if (!voiceAnswer || (!manual && (current.muted || current.text)) || current.busy || recording.current) return
     cancel()
     const request = pending.current = new AbortController()
     const seconds = view.configuration.answerSeconds
     setError('')
     try {
+      if (manual && !media.microphoneActive) {
+        setPhase('opening')
+        const ready = await current.enableMicrophone(request.signal)
+        if (request.signal.aborted) return
+        if (!ready) { setPhase('idle'); return }
+      }
+      media.resume()
       recording.current = recordMeetingAnswer(media, seconds, async clip => {
         if (request.signal.aborted) return
         recording.current = null
@@ -177,13 +190,15 @@ function CandidateTurn(props: TurnProps) {
             await explain()
             return
           }
-          if (!latest.current.text) onText(draft.text.trim())
+          const next = [latest.current.text.trimEnd(), draft.text.trim()].filter(Boolean).join(' ')
+          if (next.length > 8000) throw new Error('This would exceed 8,000 characters. Shorten your answer or record a shorter clip.')
+          onText(next)
           setPhase('idle')
         } catch (problem) { if (!request.signal.aborted) fail(problem) }
       }, onset)
       setRemaining(seconds)
       setPhase('listening')
-    } catch (problem) { fail(problem) }
+    } catch (problem) { if (!request.signal.aborted) fail(problem) }
   }
   useEffect(() => {
     if (phase !== 'listening') return
@@ -216,7 +231,7 @@ function CandidateTurn(props: TurnProps) {
       }
       if (request.signal.aborted) return
       setPhase('idle')
-      if (voiceAnswer && latest.current.listenNext) start()
+      if (voiceAnswer && latest.current.listenNext) void start()
     } catch (problem) {
       if (!request.signal.aborted) fail(problem instanceof DOMException && problem.name === 'TimeoutError'
         ? new Error('Voice is taking too long. Read the question or replay it.') : problem)
@@ -230,8 +245,9 @@ function CandidateTurn(props: TurnProps) {
     setError('')
     setPhase('clarifying')
     try {
-      const clarified = simpler || await client.clarify(question.id, request.signal)
+      const clarified = cache.current.explanation || await client.clarify(question.id, request.signal)
       if (request.signal.aborted) return
+      cache.current.explanation = clarified
       setSimpler(clarified)
       setPhase('idle')
       if (latest.current.readAloud && !speakerMuted && !latest.current.blocked) await play(clarified)
@@ -240,7 +256,7 @@ function CandidateTurn(props: TurnProps) {
   const allowInterrupt = voiceAnswer && props.interruptible && readAloud && !muted && !speakerMuted && !blocked
     && !busy && !text && question.actor === 'ai-assistant'
   const interrupt = useEffectEvent((onset: Int16Array[]) => {
-    if (allowInterrupt && phase === 'speaking' && !pending.current?.signal.aborted) start(onset)
+    if (allowInterrupt && phase === 'speaking' && !pending.current?.signal.aborted) void start(onset)
   })
   useEffect(() => {
     if (!allowInterrupt || phase !== 'speaking') return
@@ -253,7 +269,7 @@ function CandidateTurn(props: TurnProps) {
       }
     } catch {
       // The device can close before the roster's mute event arrives.
-      // Playback and the manual Speak answer control are still available.
+      // Playback and the manual dictation control are still available.
     }
   }, [media, allowInterrupt, phase])
   const autoPlay = useEffectEvent(play)
@@ -262,7 +278,7 @@ function CandidateTurn(props: TurnProps) {
     if (speech && readAloud && !speakerMuted && !blocked && !tried.current && !text && question.actor === 'ai-assistant') {
       // Give the first frame a head start. An unavailable GPU or a slow model
       // download must never prevent the candidate hearing their question.
-      const timer = window.setTimeout(() => void autoPlay(), waitingForAvatar ? 2200 : 0)
+      const timer = window.setTimeout(() => { if (!tried.current) void autoPlay() }, waitingForAvatar ? 2200 : 0)
       return () => window.clearTimeout(timer)
     }
   }, [speech, readAloud, speakerMuted, blocked, text, question.id, question.actor, media, waitingForAvatar])
@@ -272,68 +288,95 @@ function CandidateTurn(props: TurnProps) {
   }, [speakerMuted, blocked, playing, phase])
   const listening = phase === 'listening'
   const parsing = phase === 'transcribing'
-  const state = phase === 'clarifying' ? 'Simplifying…' : playing ? phase === 'loading' ? 'Preparing voice…' : 'Asking question'
-    : listening ? 'Listening · ' + clock(remaining) : parsing ? 'Transcribing…' : text ? 'Review your answer' : 'Your turn'
+  const dictating = listening || parsing || phase === 'opening'
+  const aiQuestion = question.actor === 'ai-assistant'
+  const hasAnswer = !!text.trim()
+  const micLabel = muted ? 'Unmute & speak' : hasAnswer ? 'Add more' : 'Start talking'
+  const status = phase === 'clarifying' ? 'Simplifying…' : phase === 'loading' ? 'Preparing voice…'
+    : phase === 'speaking' ? 'Asking question' : listening ? 'Listening' : muted ? 'Mic off' : 'Mic on'
   return <>
-    {simpler && <div className="fm-simpler" aria-live="polite"><strong>In simpler words</strong>{simpler}</div>}
+    <div className="fm-question-copy" aria-live="polite" lang={language}>
+      <h2 key={simpler ? 'simpler' : 'original'}>{simpler || question.text}</h2>
+    </div>
     {speech && <div className="fm-voice-bar">
-      <span role="status" className={'fm-voice-state ' + phase}>
-        <span aria-hidden="true">{[1,2,3,4,5].map(i => <i key={i}/>)}</span>{state}
-      </span>
-      {speakerMuted && !listening && !parsing && <button type="button" onClick={unmuteSpeaker}>Unmute speaker</button>}
-      {!speakerMuted && !listening && !parsing && <button type="button" onClick={() => {
-        if (playing) stop()
-        else { media.resume(); void play() }
-      }}>{playing ? 'Stop' : 'Replay'}</button>}
-      {(listening || parsing) && <button type="button" onClick={stop}>Cancel</button>}
+      {speakerMuted ? <button type="button" onClick={unmuteSpeaker}>Unmute speaker</button> :
+        <button type="button" disabled={dictating} onClick={() => {
+          if (playing) stop()
+          else { media.resume(); void play(simpler) }
+        }}>{playing ? 'Stop voice' : 'Replay'}</button>}
+      {voiceAnswer && aiQuestion && <button type="button" disabled={busy || dictating || phase === 'clarifying'}
+        onClick={() => {
+          if (simpler) { stopPlayback(); setSimpler('') }
+          else void explain()
+        }}>{simpler ? 'Back to question' : 'Explain differently'}</button>}
+      <button type="button" className="fm-voice-options" aria-label="Voice settings" aria-haspopup="dialog"
+        title="Voice settings" disabled={dictating} onClick={() => setSettings(true)}>
+        <svg aria-hidden="true" viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round">
+          <path d="M3 7h4m5 0h9M3 17h9m5 0h4"/><circle cx="9.5" cy="7" r="2.5"/><circle cx="14.5" cy="17" r="2.5"/>
+        </svg>
+      </button>
     </div>}
+    {speech && settings && <MeetingPrompt title="Voice settings" icon="pilot" className="fm-voice-settings" close={() => setSettings(false)}>
+      {aiQuestion && <div className="fm-conversation">
+        <label>Voice speed
+          <select value={props.rate} onChange={e => {
+            props.setRate(Number(e.target.value))
+            if (playing) stopPlayback()
+          }}>
+            <option value="0.75">0.75×</option><option value="0.9">0.9×</option><option value="1">1×</option>
+          </select>
+        </label>
+        {voice && media.canUseDeviceVoice && <label>Interview voice
+          <select value={local ? 'device' : 'server'}
+            onChange={e => { props.setPreferDevice(e.target.value === 'device'); if (playing) stopPlayback() }}>
+            <option value="device">{voice.name} · device</option><option value="server">FrevSpeech · {language === 'hi' ? 'Hindi' : 'English'}</option>
+          </select>
+        </label>}
+      </div>}
+      <div className="fm-answer-prefs">
+        <label><input type="checkbox" checked={readAloud} onChange={e => {
+          props.read(e.target.checked)
+          if (!e.target.checked) { props.listen(false); if (playing) stopPlayback() }
+        }}/>Read aloud</label>
+        {voiceAnswer && aiQuestion && <label><input type="checkbox" disabled={muted || !readAloud}
+          checked={props.interruptible && readAloud && !muted} onChange={e => props.setInterruptible(e.target.checked)}/>
+          Pause &amp; listen when I speak</label>}
+        {voiceAnswer && <label><input type="checkbox" disabled={muted || !readAloud} checked={props.listenNext && !muted && readAloud}
+          onChange={e => { props.listen(e.target.checked); if (!e.target.checked && listening) stop() }}/>Listen after questions</label>}
+        {voiceAnswer && muted && <small>Turn on your mic to enable listening.</small>}
+      </div>
+      <footer><button type="button" className="fm-primary" onClick={() => setSettings(false)}>Done</button></footer>
+    </MeetingPrompt>}
     {error && <p role="alert">{error}</p>}
-    {speech && question.actor === 'ai-assistant' && <div className="fm-conversation">
-      {!mcq && <button type="button" className="fm-action" disabled={busy || listening || parsing || phase === 'clarifying'}
-        onClick={() => void explain()}>{simpler ? 'Replay simpler question' : 'Explain differently'}</button>}
-      <select aria-label="Voice speed" value={props.rate} onChange={e => {
-        props.setRate(Number(e.target.value))
-        if (playing) stopPlayback()
-      }}>
-        <option value="0.75">0.75×</option><option value="0.9">0.9×</option><option value="1">1×</option>
-      </select>
-      {voice && media.canUseDeviceVoice && <select aria-label="Interview voice" value={local ? 'device' : 'server'}
-        onChange={e => { props.setPreferDevice(e.target.value === 'device'); if (playing) stopPlayback() }}>
-        <option value="device">{voice.name} · device</option><option value="server">FrevSpeech · {language === 'hi' ? 'Hindi' : 'English'}</option>
-      </select>}
-    </div>}
-    {speech && <div className="fm-answer-prefs">
-      <label><input type="checkbox" checked={readAloud} onChange={e => {
-        props.read(e.target.checked)
-        if (!e.target.checked) { props.listen(false); if (playing) stopPlayback() }
-      }}/>Read aloud</label>
-      {!mcq && question.actor === 'ai-assistant' && <label><input type="checkbox" disabled={muted || !readAloud}
-        checked={props.interruptible && readAloud && !muted} onChange={e => props.setInterruptible(e.target.checked)}/>
-        Pause &amp; listen when I speak</label>}
-      {!mcq && <label><input type="checkbox" disabled={muted || !readAloud} checked={props.listenNext && !muted && readAloud}
-        onChange={e => { props.listen(e.target.checked); if (!e.target.checked && listening) stop() }}/>Listen after questions</label>}
-    </div>}
     {mcq ? <ChoiceAnswer question={question} language={language} busy={busy} value={text}
       select={option => { if (playing) stopPlayback(); tried.current = true; onText(option) }}
-      submit={() => { stopPlayback(); props.submit() }}/> : <div className="fm-answer-box">
-      <label htmlFor="fm-turn-text">Your answer</label>
-      {!listening && !parsing && <textarea id="fm-turn-text" maxLength={8000} rows={4} disabled={busy}
-        placeholder={speech ? 'Speak or type your answer…' : 'Type your answer…'} value={text}
-        onChange={e => { if (playing) stop(); tried.current = true; onText(e.target.value) }}/>}
-      <small>{!speech ? 'Interview voice is off. Submit a written answer to continue.'
-        : allowInterrupt && phase === 'speaking' ? 'Speak to interrupt. Your words become a draft for review. Headphones help prevent echo.'
-        : listening ? 'Pause for a moment or finish to review your transcript. Muting cancels this clip.'
-        : parsing ? 'Preparing your draft. Nothing has been submitted.'
-        : text ? 'Edit as needed. Only the submitted text goes to FrevoPilot and the panel.'
-        : muted ? 'Turn on the meeting microphone to speak. You can also type.'
-        : 'You can say “Please explain the question” or “सवाल समझा दो”. Review your answer before sending.'}</small>
-      {!parsing && <footer>
-        {speech && !text && <button type="button" className="fm-action" disabled={muted || busy}
-          onClick={() => { if (listening) recording.current?.finish(); else { tried.current = true; start() } }}>
-          <CallIcon icon={muted ? 'micOff' : 'mic'}/>{listening ? 'Finish answer' : 'Speak answer'}
-        </button>}
-        {text && <button className="fm-action" disabled={busy} onClick={() => onText('')}>Clear</button>}
-        {!listening && <button className="fm-primary" disabled={!text.trim() || busy} onClick={() => { stopPlayback(); props.submit() }}>Submit answer</button>}
+      submit={() => { stopPlayback(); props.submit() }}/> : <div className="fm-answer-box fm-draft">
+      {voiceAnswer && <div className="fm-dictate">
+        <FrevoPilotMicBar phase={dictating ? phase : 'idle'} time={clock(remaining)} speaking={props.speaking}
+          label={micLabel} disabled={busy} onCancel={stop}
+          onToggle={() => {
+            if (listening) recording.current?.finish()
+            else { tried.current = true; void start(undefined, true) }
+          }}/>
+        {!parsing && phase !== 'opening' && <span role="status" className={'fm-voice-state ' + (muted && phase === 'idle' ? 'muted' : phase)}>
+          <i aria-hidden="true"/>{status}
+        </span>}
+      </div>}
+      <label className="fm-draft-heading" htmlFor="fm-turn-text">Your answer</label>
+      <textarea id="fm-turn-text" maxLength={8000} rows={4} disabled={busy} readOnly={dictating}
+        placeholder={listening ? 'Listening…' : parsing ? 'Your words will appear here…' : speech ? 'Speak or type here…' : 'Type your answer…'}
+        value={text} onChange={e => { if (playing) stop(); tried.current = true; onText(e.target.value) }}/>
+      <small>{!speech ? 'Voice is off. Type your answer to continue.'
+        : listening ? 'Pause or press Stop to fill your answer. × discards this clip.'
+        : parsing ? 'You can review the text before sending.'
+        : phase === 'opening' ? 'Allow microphone access in your browser.'
+        : hasAnswer ? 'Edit your draft before submitting.'
+        : allowInterrupt && phase === 'speaking' ? 'Speak to interrupt or tap Start talking.'
+        : muted ? 'Unmute & speak turns on your meeting mic.'
+        : 'Press Stop or pause to fill your answer.'}</small>
+      {hasAnswer && !dictating && <footer>
+        <button type="button" className="fm-clear" disabled={busy} onClick={() => onText('')}>Clear</button>
+        <button type="button" className="fm-primary" disabled={busy} onClick={() => { stopPlayback(); props.submit() }}>Submit answer</button>
       </footer>}
     </div>}
   </>
