@@ -31,6 +31,7 @@ public sealed class IntegrationHealthTests
     private sealed class Relay(bool down = false) : HttpMessageHandler, IHttpClientFactory
     {
         public ConcurrentBag<string> Routes { get; } = [];
+        private int checking;
         public HttpClient CreateClient(string name) => new(this, disposeHandler: false);
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
         {
@@ -52,6 +53,12 @@ public sealed class IntegrationHealthTests
                 return new(HttpStatusCode.BadRequest) { Content = JsonContent.Create(new { error = "invalid-ticket-request" }) };
             }
             Assert.Contains(body.GetProperty("action").GetString(), new[] { "list", "capture-check" });
+            if (body.GetProperty("action").GetString() == "capture-check")
+            {
+                if (Interlocked.Exchange(ref checking, 1) == 1) return new(HttpStatusCode.TooManyRequests);
+                try { await Task.Delay(20, ct); }
+                finally { Interlocked.Exchange(ref checking, 0); }
+            }
             var roomId = body.GetProperty("roomId").GetString();
             return new(HttpStatusCode.OK) { Content = JsonContent.Create(new {
                 ok = true, roomId, participants = Array.Empty<string>(),

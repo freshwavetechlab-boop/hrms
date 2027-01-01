@@ -82,6 +82,18 @@ public static class InternalInterviewEndpoints
         });
         admin.MapGet("/{id:long}/context", async (long id, InternalInterviewRepository repository, HttpContext context) =>
             Results.Ok(await repository.GetContextAsync(id, User(context))));
+        admin.MapGet("/{id:long}/capture-check", async (long id, bool recording, bool transcript, string language,
+            InternalInterviewRepository repository, InternalInterviewTransport transport, InternalInterviewMediaStore media,
+            HttpContext context, CancellationToken ct) =>
+        {
+            await repository.GetContextAsync(id, User(context), manage: true);
+            InternalInterviewRuntimeState.Read(app.Configuration).RequireAdmission();
+            InternalInterviewPolicy.Require(recording || transcript, "Select recording or Room transcript.");
+            InternalInterviewPolicy.Require(language is "en" or "hi", "Select English or Hindi.");
+            if (recording) media.CheckWritable();
+            await transport.CheckCaptureAsync(new(1, recording, transcript, language), ct);
+            return Results.Ok(new { available = true });
+        });
         admin.MapGet("/{id:long}/scorecard", async (long id, InternalInterviewRepository repository, HttpContext context) =>
             Results.Ok(await repository.ScorecardAsync(id, User(context))));
         admin.MapGet("/dashboard", async (InternalInterviewRepository repository, RecruitmentTalentRepository interviews, HttpContext context) =>

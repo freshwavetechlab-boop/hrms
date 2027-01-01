@@ -21,6 +21,11 @@ export const getInternalInterviewCapabilities = () => getJson(`${internalIntervi
 export const getInternalInterviewAccess = (signal: AbortSignal) =>
   getJsonResult<Awaited<ReturnType<typeof getInternalInterviewCapabilities>> | null>(`${internalInterviewRoot}/capabilities`, null, { ...quiet, signal, timeoutMs: 8500 })
 export const getInternalInterviewContext = (id: number, signal?: AbortSignal) => getJsonResult(`${internalInterviewRoot}/${id}/context`, null as InternalInterviewContext | null, { ...quiet, signal, timeoutMs: 8500 })
+export const checkInterviewCapture = (id: number, recording: boolean, transcript: boolean, language: string, signal: AbortSignal) => {
+  const params = new URLSearchParams({ recording: String(recording), transcript: String(transcript), language })
+  return getJsonResult(`${internalInterviewRoot}/${id}/capture-check?${params}`, { available: false },
+    { ...quiet, signal, cache: 'no-store', timeoutMs: 12000 })
+}
 export const getInterviewQuestions = (positionId: number) => getJsonResult(`${internalInterviewRoot}/questions?positionId=${positionId}`, [] as InterviewQuestion[], { loader: false, toast: false })
 export const saveInterviewQuestion = (question: InterviewQuestion) => postJson(`${internalInterviewRoot}/questions`, question, null as InterviewQuestion | null, { loader: false })
 export const configureInternalInterview = (id: number, configuration: InternalInterviewConfiguration, roundQuestions: InterviewQuestion[] = []) =>

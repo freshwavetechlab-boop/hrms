@@ -1,6 +1,7 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useId, useRef, useState } from 'react'
+import { FileTextOutlined, MinusOutlined, PlusOutlined, VideoCameraOutlined } from '@ant-design/icons'
 import type { InternalInterviewConfiguration, InternalInterviewContext, InterviewQuestion, QuestionFormat } from '../types/internalInterviews'
-import { configureInternalInterview, getInternalInterviewCapabilities, getInterviewQuestions, getStudioPlan } from '../services/internalInterviewService'
+import { checkInterviewCapture, configureInternalInterview, getInternalInterviewCapabilities, getInterviewQuestions, getStudioPlan } from '../services/internalInterviewService'
 import { belongsToJob, formatIssue, interviewLevels, issueAt, matchesFormat, questionFormats, roomConfiguration, usablePlan } from '../services/interviewStudioDraft'
 import { WorkspaceIcon } from '../theme/WorkspaceTheme'
 import InterviewRoomBank from './InterviewRoomBank'
@@ -21,6 +22,37 @@ export default function InternalInterviewSetup(props: Props) {
   return <RoomSetup key={[clientId, positionId, interviewId, !!props.bankOnly].join(':')} {...props} />
 }
 
+function LimitField({ label, min, max, value, step, hint, onChange }: {
+  label: string; min: number; max: number; value: number; step: number; hint: string; onChange: (value: number) => void
+}) {
+  const id = useId()
+  const adjust = (delta: number) => onChange(Math.max(min, Math.min(max, value + delta)))
+  return <div className="ir-limit">
+    <label htmlFor={id}>{label}</label>
+    <div className="ir-stepper">
+      <button type="button" aria-label={`Decrease ${label} by ${step}`} disabled={value <= min} onClick={() => adjust(-step)}><MinusOutlined /></button>
+      <input id={id} type="number" inputMode="numeric" required min={min} max={max} value={value || ''}
+        aria-describedby={id + '-hint'} onChange={e => onChange(Number(e.target.value))} />
+      <button type="button" aria-label={`Increase ${label} by ${step}`} disabled={value >= max} onClick={() => adjust(step)}><PlusOutlined /></button>
+    </div>
+    <small id={id + '-hint'}>{Number.isInteger(value) && value >= min && value <= max
+      ? hint : `Enter a whole number from ${min} to ${max}.`}</small>
+  </div>
+}
+
+function CaptureSwitch({ recording = false, enabled, onChange }: {
+  recording?: boolean; enabled: boolean; onChange: (enabled: boolean) => void
+}) {
+  const label = recording ? 'Recording' : 'Room transcript'
+  const id = useId()
+  return <button type="button" className="ir-capture" role="switch" aria-label={label} aria-describedby={id}
+    aria-checked={enabled} onClick={() => onChange(!enabled)}>
+    <span className="ir-capture-icon" aria-hidden="true">{recording ? <VideoCameraOutlined /> : <FileTextOutlined />}</span>
+    <span><strong>{label}</strong><small id={id}>{recording ? 'Audio, video and shared screens' : 'Full conversation in text with FrevSpeech'}</small></span>
+    <span className="ir-switch-state" aria-hidden="true">{enabled ? 'On' : 'Off'}<span /></span>
+  </button>
+}
+
 function RoomSetup({ context, onSaved, initial, savedRound, bankOnly = false, speechEnabled }: Props) {
   const [config, setConfig] = useState<InternalInterviewConfiguration>(() => ({ mode: 'Human', language: 'en', difficulty: 'Intermediate', maxQuestions: 8, answerSeconds: 120, followUpLimit: 1, recordingEnabled: false, transcriptionEnabled: false, questionIds: [], ...initial }))
   const [questions, setQuestions] = useState<InterviewQuestion[]>([])
@@ -37,6 +69,25 @@ function RoomSetup({ context, onSaved, initial, savedRound, bankOnly = false, sp
   const [declined, setDeclined] = useState(false)
   const editing = !!initial
   const assisted = config.mode !== 'Human'
+  const recording = config.recordingEnabled
+  const transcript = !!config.roomTranscriptEnabled
+  const [probe, setProbe] = useState<{ key: string; pending?: boolean; warning?: string }>()
+  const checkCapture = !checking && !bankOnly && !bankOpen && !roundEditor && !saving && !error && (recording || transcript)
+  const key = [config.language, recording, transcript].join(':')
+  const status = checkCapture && probe?.key === key ? probe : undefined
+  useEffect(() => {
+    if (!checkCapture) return
+    const controller = new AbortController()
+    // Avoid overlapping readiness probes when the user switches both options in quick succession.
+    const timer = window.setTimeout(async () => {
+      setProbe({ key, pending: true })
+      const result = await checkInterviewCapture(context.interviewId, recording, transcript, config.language, controller.signal)
+      if (controller.signal.aborted) return
+      setProbe({ key, warning: result.ok && result.data?.available ? undefined
+        : result.status === 404 || !result.error ? 'Availability will be checked when you save.' : result.error })
+    }, 350)
+    return () => { window.clearTimeout(timer); controller.abort() }
+  }, [checkCapture, context.interviewId, key, recording, transcript, config.language])
   useEffect(() => {
     const request = new AbortController()
     const { signal } = request
@@ -76,9 +127,13 @@ function RoomSetup({ context, onSaved, initial, savedRound, bankOnly = false, sp
   const invalid = combined.findIndex((_, i) => issueAt(combined, i))
   const problem = round.length && count > config.maxQuestions ? `Raise the maximum to ${count} or remove questions.`
     : invalid >= 0 ? `Question ${invalid + 1} · ${issueAt(combined, invalid)}` : formatIssue(format, combined, config.maxQuestions)
-  const ready = !checking && (!assisted || (count > 0 && !problem))
+  const ready = !checking && !status?.pending && (!assisted || (count > 0 && !problem))
   const change = (values: Partial<InternalInterviewConfiguration>) => {
     changed.current = true
+    setError('')
+    if ((values.recordingEnabled !== undefined && values.recordingEnabled !== recording) ||
+        (values.roomTranscriptEnabled !== undefined && values.roomTranscriptEnabled !== transcript) ||
+        (values.language !== undefined && values.language !== config.language)) setProbe(undefined)
     setConfig(old => ({ ...old, ...values }))
   }
   const mergeQuestions = (rows: InterviewQuestion[]) => {
@@ -90,6 +145,7 @@ function RoomSetup({ context, onSaved, initial, savedRound, bankOnly = false, sp
   }
   async function save() {
     setSaving(true)
+    setProbe(undefined)
     setError('')
     try {
       const result = await configureInternalInterview(context.interviewId, roomConfiguration({ ...config, questionFormat: format, questionIds: selected }), round)
@@ -128,21 +184,42 @@ function RoomSetup({ context, onSaved, initial, savedRound, bankOnly = false, sp
           <select disabled={assisted && round.length > 0} value={config.language} onChange={e => change({ language: e.target.value })}><option value="en">English</option><option value="hi">Hindi</option></select>
         </label>
         {checking && <div className="ir-wide ir-note" role="status">Loading job questions and defaults…</div>}
+        {!checking && <section className="ir-wide ir-consent" aria-label="Recording and room transcript">
+          <div className="ir-capture-options">
+            <CaptureSwitch recording enabled={recording} onChange={recordingEnabled => change({ recordingEnabled })} />
+            <CaptureSwitch enabled={transcript} onChange={roomTranscriptEnabled => change({ roomTranscriptEnabled, transcriptionEnabled: assisted || roomTranscriptEnabled })} />
+          </div>
+          <small>{recording || transcript ? 'Participants must consent before joining.' : 'Choose what to save for panel review.'}
+            {assisted && format !== 'MCQ' && ' AI answers can be transcribed without a room transcript.'}</small>
+          {status && <div role="status" className={'ir-check ' + (status.warning ? 'warning' : status.pending ? 'pending' : 'ready')}>
+            {status.pending ? 'Checking FrevMeet availability…' : status.warning || (recording && transcript
+              ? 'Recording and room transcript available' : recording ? 'Recording available' : 'Room transcript available')}
+          </div>}
+        </section>}
         {assisted && !checking && <>
           <div className="ir-wide ir-note">
             <strong>{context.positionTitle} · {context.roundCode}</strong>
             {config.mode === 'AI' ? 'The host can start FrevoPilot questions after the candidate connects.' : 'The panel starts the interview and can hand control to FrevoPilot.'}
             {speech === false && format !== 'MCQ' && <strong> Voice is unavailable. Candidates can type their open-ended answers.</strong>}
-            {jobDefault && !round.length && <button type="button" className="ir-button" onClick={() => setConfig(jobDefault)}>Use job default · {jobDefault.questionIds.length} questions</button>}
+            {jobDefault && !round.length && <button type="button" className="ir-button"
+              onClick={() => change({ ...jobDefault, recordingEnabled: recording, roomTranscriptEnabled: transcript })}>Use job default · {jobDefault.questionIds.length} questions</button>}
           </div>
-          <label>Difficulty<select disabled={!!round.length} value={config.difficulty} onChange={e => change({ difficulty: e.target.value })}>{interviewLevels.map(level => <option key={level}>{level}</option>)}</select></label>
-          <label>Question format<select aria-label="Question format" disabled={!!round.length} value={format} onChange={e => {
-            const questionFormat = e.target.value as QuestionFormat
-            change({ questionFormat, maxQuestions: Math.max(questionFormat === 'Mixed' ? 2 : 1, config.maxQuestions) })
-          }}>{questionFormats.map(item => <option key={item.value} value={item.value}>{item.label}</option>)}</select></label>
-          <label>Maximum questions<input type="number" required min={minimum} max="40" value={config.maxQuestions || ''} onChange={e => change({ maxQuestions: Number(e.target.value) })} /></label>
-          <label>Seconds per answer<input type="number" required min="15" max="900" value={config.answerSeconds || ''} onChange={e => change({ answerSeconds: Number(e.target.value) })} /></label>
-          <label>Follow-ups per open-ended answer<select disabled={format === 'MCQ'} value={format === 'MCQ' ? 0 : config.followUpLimit} onChange={e => change({ followUpLimit: Number(e.target.value) })}>{[0, 1, 2, 3].map(n => <option key={n}>{n}</option>)}</select></label>
+          <div className="ir-wide ir-question-settings">
+            <label>Difficulty<select disabled={!!round.length} value={config.difficulty} onChange={e => change({ difficulty: e.target.value })}>{interviewLevels.map(level => <option key={level}>{level}</option>)}</select></label>
+            <label>Question format<select aria-label="Question format" disabled={!!round.length} value={format} onChange={e => {
+              const questionFormat = e.target.value as QuestionFormat
+              change({ questionFormat, maxQuestions: Math.max(questionFormat === 'Mixed' ? 2 : 1, config.maxQuestions) })
+            }}>{questionFormats.map(item => <option key={item.value} value={item.value}>{item.label}</option>)}</select></label>
+            <label>Follow-ups per answer<select aria-label="Follow-ups per open-ended answer" disabled={format === 'MCQ'} value={format === 'MCQ' ? 0 : config.followUpLimit} onChange={e => change({ followUpLimit: Number(e.target.value) })}>{[0, 1, 2, 3].map(n => <option key={n}>{n}</option>)}</select></label>
+          </div>
+          <div className="ir-wide ir-limits">
+            <LimitField label="Maximum questions" min={minimum} max={40} step={1} value={config.maxQuestions}
+              hint={`${minimum}–40 · Up to ${Math.min(count, config.maxQuestions)} of ${count} selected questions`}
+              onChange={maxQuestions => change({ maxQuestions })} />
+            <LimitField label="Seconds per answer" min={15} max={900} step={15} value={config.answerSeconds}
+              hint={`15–900 sec · ${Math.floor(config.answerSeconds / 60)}:${String(config.answerSeconds % 60).padStart(2, '0')} per answer`}
+              onChange={answerSeconds => change({ answerSeconds })} />
+          </div>
           <div className="ir-wide ir-choice">
             <div className="ir-heading"><WorkspaceIcon icon="pilot" /><div>
               <strong>{round.length ? round.length + ' approved for this round' : 'Personalise this round'}</strong>
@@ -160,12 +237,6 @@ function RoomSetup({ context, onSaved, initial, savedRound, bankOnly = false, sp
               onChange={e => change({ questionIds: e.target.checked ? [...selected, q.id] : selected.filter(id => id !== q.id) })} /><span><strong>{q.questionType ?? 'Open'} · Weight {q.questionWeight ?? 10}</strong> · {q.skill} · {q.question}</span></label>)}
           </details>}
         </>}
-        <details className="ir-wide ir-consent" open={!!(config.recordingEnabled || config.roomTranscriptEnabled)}>
-          <summary>Recording &amp; room transcript · {config.recordingEnabled || config.roomTranscriptEnabled ? 'Consent required' : 'Off'}</summary>
-          <label><input type="checkbox" checked={config.recordingEnabled} onChange={e => change({ recordingEnabled: e.target.checked })}/>Record audio, video and shared screens</label>
-          <label><input type="checkbox" checked={!!config.roomTranscriptEnabled} onChange={e => change({ roomTranscriptEnabled: e.target.checked, transcriptionEnabled: assisted || e.target.checked })}/>Transcribe the room with FrevSpeech</label>
-          <small>Participants see a notice before joining. The panel can review saved material after the meeting.{assisted && ' FrevoPilot can still process submitted answers with consent when these options are off.'}</small>
-        </details>
       </fieldset>
     </form>}
     {!checking && (bankOnly || (assisted && !round.length)) && <>
@@ -191,8 +262,9 @@ function RoomSetup({ context, onSaved, initial, savedRound, bankOnly = false, sp
     </>}
     {error && <div className="ir-error" role="alert">{error}</div>}
     {!bankOnly && !bankOpen && <footer className="ir-footer">
-      <small>{assisted ? selected.length + ' job questions + ' + round.length + ' for this round' : 'Your panel and schedule stay the same.'}</small>
-      <button form="ir-settings" className="ir-button ir-accent" type="submit" disabled={saving || !ready}><WorkspaceIcon icon="calendarCheck" />{saving ? 'Saving…' : 'Save interview'}</button>
+      <div><small>{assisted ? selected.length + ' job questions + ' + round.length + ' for this round' : 'Your panel and schedule stay the same.'}</small>
+        <strong>Recording {recording ? 'on' : 'off'} · Room transcript {transcript ? 'on' : 'off'}</strong></div>
+      <button form="ir-settings" className="ir-button ir-accent" type="submit" disabled={saving || !ready}><WorkspaceIcon icon="calendarCheck" />{saving ? 'Saving…' : status?.pending ? 'Checking…' : 'Save interview'}</button>
     </footer>}
   </div>
 }

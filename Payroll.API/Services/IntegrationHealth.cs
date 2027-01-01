@@ -10,7 +10,7 @@ internal sealed record RuntimeVariable(string Name, string Value, string Source,
 internal sealed record IntegrationReport(string Version, DateTimeOffset CheckedAt,
     Dictionary<string, IntegrationCheck> Checks, List<RuntimeVariable> Variables);
 
-// Only the global settings endpoint can initiate probes. No supplied test URLs,
+// Only the global settings endpoint can initiate this suite. No supplied test URLs,
 // rooms, grants, participant data, paid inference or speech samples.
 internal sealed class IntegrationHealth(IConfiguration config, IHttpClientFactory clients,
     InternalInterviewMediaStore media, TimeProvider clock)
@@ -100,19 +100,23 @@ internal sealed class IntegrationHealth(IConfiguration config, IHttpClientFactor
                 Run("meetWs", token => SocketAsync(meet.WebSocketUrl, portal, token));
                 if (meet.Scope == "all")
                 {
-                    foreach (var recording in new[] { true, false })
+                    // The relay allows one readiness check at a time. Concurrent
+                    // recording and transcript probes would report a spurious 429.
+                    async Task<IntegrationCheck> CaptureProbe(bool recording, Task? after = null)
                     {
-                        var kind = recording ? "recording" : "transcript";
                         if (recording ? options.Paused.Recording : options.Paused.Transcript)
-                            Set(kind, Off("Paused for new room configurations."));
-                        else Run(kind, async token =>
+                            return Off("Paused for new room configurations.");
+                        if (after != null) await after;
+                        return await Timed(async token =>
                         {
                             if (recording) media.CheckWritable();
                             await meet.ControlAsync(clients, config, options.RelaySecret, Guid.NewGuid().ToString("N"),
                                 "capture-check", token, capture: new(1, recording, !recording, "en"));
                             return Ok(recording ? "Relay ready and storage writable." : "Relay supports room transcripts.");
-                        });
+                        }, ct);
                     }
+                    probes["recording"] = CaptureProbe(true);
+                    probes["transcript"] = CaptureProbe(false, probes["recording"]);
                 }
             }
             catch (InternalInterviewException ex) { Set("meet", Bad(ex.Message)); }

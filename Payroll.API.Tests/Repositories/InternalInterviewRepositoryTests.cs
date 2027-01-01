@@ -500,8 +500,8 @@ public sealed class InternalInterviewRepositoryTests
         builder.Services.AddSingleton(new InternalInterviewRepository(builder.Configuration, TimeProvider.System)); builder.Services.AddSingleton(links);
         builder.Services.AddSingleton(new AuthRepository(builder.Configuration));
         builder.Services.AddSingleton(new InternalInterviewAiService(new MockInterviewModel()));
-        // Transport is present for endpoint binding, but any accidental call goes to a strict mock.
-        builder.Services.AddSingleton(new InternalInterviewTransport(builder.Configuration, new MockMediaFactory(), TimeProvider.System));
+        var relay = new MockMediaFactory(checkOnly: true);
+        builder.Services.AddSingleton(new InternalInterviewTransport(builder.Configuration, relay, TimeProvider.System));
         var storage = new AttachmentStorageService(null!, builder.Environment, builder.Configuration, null!);
         builder.Services.AddSingleton(new InternalInterviewMediaStore(builder.Configuration, storage));
         builder.Services.AddSingleton<InternalInterviewSpeechService>(_ => null!); builder.Services.AddSingleton<RecruitmentTalentRepository>(_ => null!);
@@ -512,12 +512,26 @@ public sealed class InternalInterviewRepositoryTests
         try
         {
             using var http = new HttpClient { BaseAddress = new Uri(app.Urls.Single()) };
+            const string capture = "/api/recruitment/internal-interviews/7/capture-check?recording=true&transcript=false&language=en";
             using var anonymous = await http.GetAsync("/api/recruitment/internal-interviews/7"); Assert.Equal(HttpStatusCode.Unauthorized, anonymous.StatusCode);
+            using var anonymousProbe = await http.GetAsync(capture); Assert.Equal(HttpStatusCode.Unauthorized, anonymousProbe.StatusCode);
             http.DefaultRequestHeaders.Add("X-Test-Actor", "denied");
             using var wrongLocation = await http.GetAsync("/api/recruitment/internal-interviews/7"); Assert.Equal(HttpStatusCode.NotFound, wrongLocation.StatusCode);
+            using var deniedProbe = await http.GetAsync(capture); Assert.Equal(HttpStatusCode.NotFound, deniedProbe.StatusCode);
             http.DefaultRequestHeaders.Remove("X-Test-Actor"); http.DefaultRequestHeaders.Add("X-Test-Actor", "allowed");
             using var admin = await http.GetAsync("/api/recruitment/internal-interviews/7"); Assert.Equal(HttpStatusCode.OK, admin.StatusCode);
             Assert.True(admin.Headers.CacheControl?.NoStore);
+            using var empty = await http.GetAsync(capture.Replace("recording=true", "recording=false"));
+            using var unsupported = await http.GetAsync(capture.Replace("language=en", "language=fr"));
+            Assert.Equal(HttpStatusCode.BadRequest, empty.StatusCode);
+            Assert.Equal(HttpStatusCode.BadRequest, unsupported.StatusCode);
+            Assert.Equal(0, relay.Calls);
+            using var ready = await http.GetAsync(capture);
+            Assert.Equal(HttpStatusCode.OK, ready.StatusCode);
+            Assert.True(ready.Headers.CacheControl?.NoStore);
+            Assert.True((await ready.Content.ReadFromJsonAsync<System.Text.Json.JsonElement>()).GetProperty("available").GetBoolean());
+            Assert.Equal(1, relay.Calls);
+            Assert.Equal(session.LinkVersion, await db.ExecuteScalarAsync<string>("SELECT LinkVersion FROM recruitment_internal_interview_sessions WHERE InterviewId=7"));
             await db.ExecuteAsync("""
                 INSERT INTO recruitment_internal_interview_recordings(Id,InterviewId,Status,StorageKey,ContentType,SizeBytes,StartedAtUtc,CreatedByUserId)
                 VALUES (@Id,7,'Ready',@Key,'video/mp4',2048,UTC_TIMESTAMP(),@UserId)
@@ -584,7 +598,7 @@ public sealed class InternalInterviewRepositoryTests
             return Task.FromResult(json.RootElement.Clone());
         }
     }
-    private sealed class MockMediaFactory : HttpMessageHandler, IHttpClientFactory
+    private sealed class MockMediaFactory(bool checkOnly = false) : HttpMessageHandler, IHttpClientFactory
     {
         public bool Fail { get; set; } = true;
         public int Calls { get; private set; }
@@ -593,6 +607,13 @@ public sealed class InternalInterviewRepositoryTests
         {
             Calls++;
             var body = await request.Content!.ReadFromJsonAsync<System.Text.Json.JsonElement>(ct);
+            if (checkOnly)
+            {
+                Assert.Equal("capture-check", body.GetProperty("action").GetString());
+                return new HttpResponseMessage(HttpStatusCode.OK) { Content = JsonContent.Create(new {
+                    ok = true, roomId = body.GetProperty("roomId").GetString(), capture = body.GetProperty("capture")
+                }) };
+            }
             Assert.Equal("close", body.GetProperty("action").GetString());
             return new HttpResponseMessage(Fail ? HttpStatusCode.ServiceUnavailable : HttpStatusCode.OK)
                 { Content = JsonContent.Create(new { ok = true, roomId = body.GetProperty("roomId").GetString() }) };

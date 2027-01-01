@@ -57,8 +57,10 @@ public sealed class InternalInterviewTransportTests
         var grant = JsonSerializer.SerializeToElement(await Join());
         Assert.False(grant.TryGetProperty("capture", out _));
         Assert.Equal(new[] { "capture-check", "open", "ticket" }, http.Actions);
+        Assert.Equal(Both, Assert.Single(http.Checks));
         http.OmitCapture = true;
         await Assert.ThrowsAsync<InternalInterviewException>(() => transport.CheckCaptureAsync(Both));
+        Assert.Equal(2, http.Checks.Count);
         await Assert.ThrowsAsync<InternalInterviewException>(() => transport.CreateRoomAsync(session, 1, default));
         await Assert.ThrowsAsync<InternalInterviewException>(Join);
         http.OmitCapture = false;
@@ -67,6 +69,66 @@ public sealed class InternalInterviewTransportTests
         http.WrongRoom = false;
         http.Status = HttpStatusCode.NotFound;
         await Assert.ThrowsAsync<InternalInterviewException>(() => transport.MeetCommandAsync(Meet, Room, "close", default));
+    }
+
+    [Fact]
+    public async Task Recording_only_relay_reports_an_explicit_choice_and_does_not_silently_downgrade()
+    {
+        using var http = new Relay();
+        var transport = new InternalInterviewTransport(Config(), http, TimeProvider.System);
+        http.CheckReplies.Enqueue(HttpStatusCode.ServiceUnavailable);
+        var error = await Assert.ThrowsAsync<InternalInterviewException>(() => transport.CheckCaptureAsync(Both));
+        Assert.Equal(503, error.StatusCode);
+        Assert.Contains("Turn off Room transcript", error.Message);
+        var video = Both with { Transcript = false };
+        Assert.Equal(new[] { Both, video }, http.Checks);
+        await transport.CheckCaptureAsync(video);
+        Assert.Equal(new[] { Both, video, video }, http.Checks);
+        Assert.All(http.Actions, action => Assert.Equal("capture-check", action));
+    }
+
+    [Fact]
+    public async Task Busy_preflight_retries_once_with_the_same_policy_but_open_is_never_retried()
+    {
+        using var http = new Relay();
+        var transport = new InternalInterviewTransport(Config(), http, TimeProvider.System);
+        http.CheckReplies.Enqueue(HttpStatusCode.TooManyRequests);
+        await transport.CheckCaptureAsync(Both);
+        Assert.Equal(new[] { Both, Both }, http.Checks);
+        http.Status = HttpStatusCode.TooManyRequests;
+        var error = await Assert.ThrowsAsync<InternalInterviewException>(() => transport.CreateRoomAsync(Session(), 1, default));
+        Assert.Equal(429, error.StatusCode);
+        Assert.Equal(new[] { "capture-check", "capture-check", "open" }, http.Actions);
+    }
+
+    [Theory]
+    [InlineData(400, "relay version", 1)]
+    [InlineData(401, "denied access", 1)]
+    [InlineData(429, "busy", 2)]
+    [InlineData(503, "Check recording and FrevSpeech", 2)]
+    [InlineData(507, "insufficient storage", 1)]
+    public async Task Relay_errors_report_only_verified_features(int code, string detail, int count)
+    {
+        using var http = new Relay { Status = (HttpStatusCode)code };
+        var transport = new InternalInterviewTransport(Config(), http, TimeProvider.System);
+        var error = await Assert.ThrowsAsync<InternalInterviewException>(() => transport.CheckCaptureAsync(Both));
+        Assert.Contains(detail, error.Message);
+        Assert.DoesNotContain("Recording is available", error.Message);
+        Assert.Equal(count, http.Checks.Count);
+        Assert.All(http.Actions, action => Assert.Equal("capture-check", action));
+    }
+
+    [Theory]
+    [InlineData(true, "recording is unavailable")]
+    [InlineData(false, "Room transcript is unavailable")]
+    public async Task Single_feature_unavailable_is_identified_without_activating_the_other(bool recording, string detail)
+    {
+        using var http = new Relay { Status = HttpStatusCode.ServiceUnavailable };
+        var transport = new InternalInterviewTransport(Config(), http, TimeProvider.System);
+        var policy = new MeetingCapture(1, recording, !recording, "en");
+        var error = await Assert.ThrowsAsync<InternalInterviewException>(() => transport.CheckCaptureAsync(policy));
+        Assert.Contains(detail, error.Message);
+        Assert.Equal(policy, Assert.Single(http.Checks));
     }
 
     [Fact]
@@ -131,6 +193,8 @@ public sealed class InternalInterviewTransportTests
         internal string Mime = "video/mp4";
         internal bool OmitCapture, WrongRoom;
         internal HttpStatusCode Status = HttpStatusCode.OK;
+        internal Queue<HttpStatusCode> CheckReplies = new();
+        internal List<MeetingCapture> Checks = [];
         internal List<string> Actions = [];
         public HttpClient CreateClient(string name) => new(this, false);
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
@@ -148,10 +212,20 @@ public sealed class InternalInterviewTransportTests
                 content.Headers.ContentType = new(Mime);
                 return new HttpResponseMessage(Status) { Content = content };
             }
-            if (action is "capture-check" or "open" or "ticket")
+            var requested = Both;
+            var status = Status;
+            if (action == "capture-check")
+            {
+                Assert.True(Guid.TryParseExact(roomId, "N", out _));
+                Assert.NotEqual(Room, roomId);
+                requested = body.GetProperty("capture").Deserialize<MeetingCapture>(InternalInterviewSession.Json)!;
+                Checks.Add(requested);
+                if (CheckReplies.TryDequeue(out var reply)) status = reply;
+            }
+            if (action is "open" or "ticket")
                 Assert.Equal(Both, body.GetProperty("capture").Deserialize<MeetingCapture>(InternalInterviewSession.Json));
-            return new HttpResponseMessage(Status) { Content = JsonContent.Create(new {
-                ok = true, roomId = WrongRoom ? "wrong" : roomId, capture = OmitCapture ? null : Both,
+            return new HttpResponseMessage(status) { Content = JsonContent.Create(new {
+                ok = true, roomId = WrongRoom ? "wrong" : roomId, capture = OmitCapture ? null : requested,
                 ticket = new string('q', 43), state = "processing"
             }) };
         }

@@ -99,7 +99,7 @@ public sealed record FrevMeet(string Scope = "off",
         {
             using var response = await clients.CreateClient("InternalInterview").SendAsync(request, HttpCompletionOption.ResponseHeadersRead, timeout.Token);
             if (capture != null && !response.IsSuccessStatusCode)
-                throw new InternalInterviewException(503, "FrevMeet could not enable the requested recording or transcript. Check relay capture support.");
+                throw capture.RelayFailure((int)response.StatusCode);
             if (action == "extend" && response.StatusCode == System.Net.HttpStatusCode.BadRequest)
                 throw new InternalInterviewException(409, "The meeting service could not extend this room. Check that the FrevMeet relay supports time extensions.");
             if (response.StatusCode == System.Net.HttpStatusCode.Gone && action == "ticket" && limit == 12)
@@ -115,7 +115,7 @@ public sealed record FrevMeet(string Scope = "off",
             if (capture != null)
                 Require(root.TryGetProperty("capture", out var enabled)
                     && enabled.ValueKind == JsonValueKind.Object && enabled.Deserialize<MeetingCapture>(InternalInterviewSession.Json) == capture,
-                    "FrevMeet did not confirm the requested recording and transcription settings.", 503);
+                    "FrevMeet did not confirm the requested recording and transcription settings.", 502);
             return root.Clone();
         }
         catch (OperationCanceledException) when (!ct.IsCancellationRequested) { throw new InternalInterviewException(504, "FrevMeet took too long to respond."); }
