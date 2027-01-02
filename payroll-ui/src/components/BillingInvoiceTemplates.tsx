@@ -1,6 +1,8 @@
 import { useEffect, useId, useState } from 'react'
 import { ArrowDownOutlined, ArrowUpOutlined, DeleteOutlined, PlusOutlined } from '@ant-design/icons'
 import { Alert, Button, Card, Checkbox, Col, Form, Input, Modal, Row, Segmented, Select, Space, Spin } from 'antd'
+import BillingContactsDrawer from './BillingContactsDrawer'
+import { billingStates, newStateRegions } from '../utils/billingStates'
 import { getJsonResult, putJson } from '../services/apiClient'
 import type { BillingSalaryComponent } from '../types/payroll'
 import type { BillingInvoiceDocument, BillingInvoiceTemplate, BillingReportScopes, InvoiceBank, InvoiceCustomLayout } from '../utils/billingInvoiceLayout'
@@ -195,7 +197,9 @@ function TemplateEditor({ clientId }: { clientId: number }) {
   const [view, setView] = useState<'designer' | 'saved'>('designer')
   const [showSavedPreview, setShowSavedPreview] = useState(false)
   const [automaticTax, setAutomaticTax] = useState(true)
+  const [contacts, setContacts] = useState(false)
   const [regionId, setRegionId] = useState(0)
+  const [preset, setPreset] = useState<ReturnType<typeof newStateRegions>[number]>()
   const [scopes, setScopes] = useState<BillingReportScopes>()
   const url = '/api/client-billing/invoice-template'
   const clientQuery = '?clientId=' + clientId
@@ -208,13 +212,16 @@ function TemplateEditor({ clientId }: { clientId: number }) {
     return () => request.abort()
   }, [clientQuery, revision])
 
-  useEffect(() => {
-    const controller = new AbortController()
-    const options = { signal: controller.signal, loader: false }
+  function resetEditor() {
     setLoading(true)
     setError('')
     setDesigner(undefined)
     setSavedTemplate(undefined)
+  }
+
+  useEffect(() => {
+    const controller = new AbortController()
+    const options = { signal: controller.signal, loader: false }
     void Promise.all([
       getJsonResult<BillingInvoiceTemplate | null>(url + query, null, options),
       getJsonResult<DesignerData | null>(url + '/designer' + clientQuery, null, options),
@@ -240,10 +247,11 @@ function TemplateEditor({ clientId }: { clientId: number }) {
         chargeLabels: !saved.restrictChargeLines && !saved.chargeLabels?.length ? defaults : structuredClone(saved.chargeLabels ?? []),
         taxMode: saved.taxMode || defaultTaxMode(saved.placeOfSupply, data.issuer.state) }
       setSavedTemplate(isNew ? initial : saved)
-      form.setFieldsValue(initial)
+      form.setFieldsValue({ ...initial, regionEmail: saved.regionEmail ?? '',
+        ...(isNew && preset?.id === regionId ? { regionName: preset.name, regionLocationIds: preset.ids } : {}) })
     })
     return () => controller.abort()
-  }, [query, clientQuery, revision, form])
+  }, [query, clientQuery, revision, form, preset, regionId])
 
   async function save(values: BillingInvoiceTemplate) {
     if (!designer || loading || saving) return
@@ -272,13 +280,29 @@ function TemplateEditor({ clientId }: { clientId: number }) {
   const rateSuffix = rates.length ? ' · ' + rates.map(rate => rate + '%').join(', ') : ''
   const splitLabel = rates.length === 1 ? `CGST ${rates[0] / 2}% + SGST ${rates[0] / 2}%` : 'CGST + SGST' + rateSuffix
   const disabled = !designer || loading || saving
+  const newStates = newStateRegions(scopes)
+  const assigned = new Set(scopes?.regions.flatMap(r => r.locationIds))
+  const mainState = billingStates(scopes).find(s => s.ids.includes(regionId))
+  const freeIds = mainState?.ids.filter(id => !assigned.has(id) || scopes?.regions.some(r => r.id === regionId && r.locationIds.includes(id)))
   return <>
+    {contacts && <BillingContactsDrawer clientId={clientId} onClose={() => setContacts(false)} />}
     <PageHeaderPortal slot="billing-template-view-controls">
-      {!!scopes?.locations.length && <Select aria-label="Invoice template scope" value={regionId} disabled={saving}
+      <Button onClick={() => setContacts(true)}>Billing contacts</Button>
+      {!!scopes?.locations.length && <Select aria-label="Invoice template scope"
+        value={preset && !savedTemplate?.revision ? 'state:' + preset.id : String(regionId)} disabled={saving}
         showSearch optionFilterProp="label" popupMatchSelectWidth={false} style={{ minWidth: 160, maxWidth: '100%' }}
-        options={[{ value: 0, label: 'Client default' }, ...scopes.locations.filter(location => location.active || scopes.regions.some(region => region.id === location.id))
-          .map(location => ({ value: location.id, label: scopes.regions.find(region => region.id === location.id)?.name ?? location.name }))]}
-        onChange={value => { setView('designer'); setRegionId(value) }} />}
+        options={[{ value: '0', label: 'Client default' },
+          { label: 'Billing regions', options: scopes.regions.map(r => ({ value: String(r.id), label: r.name })) },
+          { label: 'New region by state', options: newStates.map(s => ({ value: 'state:' + s.id, label: s.name + ' · ' + s.ids.length + ' site(s)' })) },
+          { label: 'New region by work location', options: scopes.locations.filter(location => location.active && !assigned.has(location.id))
+            .map(location => ({ value: String(location.id), label: [location.name, location.state].filter(Boolean).join(' · ') })) }]}
+        onChange={value => {
+          const state = newStates.find(s => 'state:' + s.id === value)
+          resetEditor()
+          setView('designer')
+          setPreset(state)
+          setRegionId(state?.id ?? Number(value))
+        }} />}
       <Segmented aria-label="Invoice template views" value={view} disabled={saving}
         options={[{ label: 'Designer', value: 'designer' }, { label: 'Templates', value: 'saved' }]}
         onChange={next => setView(next === 'saved' ? 'saved' : 'designer')} />
@@ -286,11 +310,17 @@ function TemplateEditor({ clientId }: { clientId: number }) {
     {view === 'designer' && <PageHeaderPortal slot="billing-template-page-controls">
       <Button type="primary" disabled={disabled} loading={saving} onClick={() => form.submit()}>Save template</Button>
     </PageHeaderPortal>}
-    {error && <Alert type="error" showIcon message={error} action={<Button disabled={saving} onClick={() => setRevision(n => n + 1)}>Reload template</Button>} />}
+    {error && <Alert type="error" showIcon message={error} action={<Button disabled={saving} onClick={() => { resetEditor(); setRevision(n => n + 1) }}>Reload template</Button>} />}
     <div className="billing-invoice-designer" hidden={view !== 'designer'}>
       <div>{loading && <Spin aria-label="Loading invoice settings" />}
         <Form form={form} layout="vertical" hidden={!designer} onFinish={save} disabled={disabled} className="billing-template-form">
           {!!regionId && <Card size="small" title="Billing region">
+            {!scopes?.regionMode && <Alert showIcon type="info" style={{ marginBottom: 12 }}
+              message="Saving the first region enables separate invoices. Assign all billed work locations to regions before invoicing." />}
+            {mainState && freeIds && freeIds.length > 1 && <Button size="small" style={{ marginBottom: 12, whiteSpace: 'normal', height: 'auto' }}
+              onClick={() => form.setFieldsValue({ regionName: mainState.name, regionLocationIds: freeIds })}>
+              Use all available sites in {mainState.name} ({freeIds.length})
+            </Button>}
             <Form.Item name="regionName" label="Billing region name" rules={[{ required: true, whitespace: true }]}><Input maxLength={120} /></Form.Item>
             <Form.Item name="regionLocationIds" label="Work locations in this region">
               <Select mode="multiple" showSearch optionFilterProp="label" options={(scopes?.locations ?? [])

@@ -3921,7 +3921,7 @@ app.MapPost("/api/scheduled-jobs/{id:int}/run-now", async (ScheduledJobRepositor
     catch (Exception exception) { return Results.BadRequest(new { error = exception.Message }); }
 });
 
-app.MapGet("/api/reports/{code}", async (ReportingRepository repository, string code, int clientId, string? employmentType, string? employeeCategory, bool? activeOnly, string? department, int? workLocationId, int? billingRegionId, string? fromDate, string? toDate, string? month, int? payRunId, int? employeeId, string? componentCode, string[]? employeeFields, HttpContext context) =>
+app.MapGet("/api/reports/{code}", async (ReportingRepository repository, string code, int clientId, string? employmentType, string? employeeCategory, bool? activeOnly, string? department, int? workLocationId, int? billingRegionId, string? billingState, string? fromDate, string? toDate, string? month, int? payRunId, int? employeeId, string? componentCode, string[]? employeeFields, HttpContext context) =>
 {
     if (!WorkspacePermissions.CanReadReport(CurrentUser(context), code)) return Results.StatusCode(StatusCodes.Status403Forbidden);
     if (clientId <= 0) return Results.BadRequest(new { error = "Select a client." });
@@ -3932,7 +3932,7 @@ app.MapGet("/api/reports/{code}", async (ReportingRepository repository, string 
         {
             ClientId = clientId, EmploymentType = string.IsNullOrWhiteSpace(employmentType) ? null : employmentType.Trim(),
             EmployeeCategory = string.IsNullOrWhiteSpace(employeeCategory) ? null : employeeCategory.Trim(), ActiveOnly = activeOnly == true,
-            Department = department, WorkLocationId = workLocationId, BillingRegionId = billingRegionId, FromDate = fromDate, ToDate = toDate, Month = month,
+            Department = department, WorkLocationId = workLocationId, BillingRegionId = billingRegionId, BillingState = billingState, FromDate = fromDate, ToDate = toDate, Month = month,
             PayRunId = payRunId, EmployeeId = employeeId, ComponentCode = componentCode,
             IncludeEmployeeMasterColumns = CanReadEmployeeDirectory(context),
             IncludeEmployeeFormColumns = EmployeeAttributeRepository.CanExchange(CurrentUser(context), clientId),
@@ -6132,7 +6132,7 @@ app.MapGet("/api/pay-runs/{id:int}/export", async (PayRunRepository repository, 
     var payRun = await repository.GetAsync(id);
     if (payRun is null) return Results.NotFound();
     if (!CanAccessClient(context, payRun.ClientId)) return Results.StatusCode(StatusCodes.Status403Forbidden);
-    var rows = new List<string> { "Client,Pay Period,Run Code,Run Type,Run Name,Employee Code,Employee,Department,Present Days,Payable Days,Gross Pay,Statutory Deductions,One-Time Earnings,One-Time Deductions,Manual TDS,Total Deductions,Net Pay,Payment Status" };
+    var rows = new List<string> { "Client,Pay Period,Run Code,Run Type,Run Name,Employee Code,Employee,Department,Work Location,State,Present Days,Payable Days,Gross Pay,Statutory Deductions,One-Time Earnings,One-Time Deductions,Manual TDS,Total Deductions,Net Pay,Payment Status" };
     rows.AddRange(payRun.Employees.Where(employee => !employee.IsSkipped).Select(employee =>
     {
         var totalDeductions = employee.StatutoryDeductions + employee.OneTimeDeductions + employee.ManualTds;
@@ -6145,6 +6145,8 @@ app.MapGet("/api/pay-runs/{id:int}/export", async (PayRunRepository repository, 
             Csv(employee.EmployeeCode),
             Csv(employee.EmployeeName),
             Csv(employee.Department),
+            Csv(employee.WorkLocationName),
+            Csv(employee.WorkState),
             Csv(employee.PresentDays is decimal knownPresent ? knownPresent.ToString("0.##", System.Globalization.CultureInfo.InvariantCulture) : "Not supplied"),
             Csv(employee.PayableDays),
             Csv(employee.GrossPay),

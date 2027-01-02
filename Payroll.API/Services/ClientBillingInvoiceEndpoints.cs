@@ -32,6 +32,10 @@ public static class ClientBillingInvoiceEndpoints
         app.MapPut(templates, (int clientId, int? regionId, bool? resetBankOverride, ClientInvoiceTemplate template, ReportingRepository repo, HttpContext context) =>
             Handle(context, clientId, readReport: false, manage: true, () =>
                 repo.SaveInvoiceTemplateAsync(clientId, template, regionId, CanManageBank(context), resetBankOverride == true)));
+        app.MapGet(templates + "/contacts", (int clientId, ReportingRepository repo, HttpContext context) =>
+            Handle(context, clientId, readReport: false, manage: true, () => repo.ClientBillingContactsAsync(clientId)));
+        app.MapPut(templates + "/contacts", (int clientId, ReportingRepository.BillingContacts settings, ReportingRepository repo, HttpContext context) =>
+            Handle(context, clientId, readReport: false, manage: true, () => repo.ClientBillingContactsAsync(clientId, settings)));
         app.MapGet(templates + "/scopes", (int clientId, ReportingRepository repo, HttpContext context) =>
             Handle(context, clientId, readReport: false, manage: true, () => repo.GetBillingReportScopesAsync(clientId)));
         app.MapGet(invoice + "/scopes", (int clientId, ReportingRepository repo, HttpContext context) =>
@@ -52,8 +56,8 @@ public static class ClientBillingInvoiceEndpoints
                 var doc = result.Invoice ?? throw new InvalidOperationException("Issue the invoice before exporting it.");
                 return Results.File(ClientBillingInvoicePdf.Render(doc), "application/pdf", ReportingRepository.InvoicePdfName(doc));
             }));
-        app.MapGet(invoice + "/email", (int clientId, string month, int? regionId, ReportingRepository repo, HttpContext context) =>
-            Handle(context, clientId, readReport: true, manage: true, () => repo.GetInvoiceEmailOptionsAsync(clientId, month, regionId)));
+        app.MapGet(invoice + "/email", (int clientId, string month, int? regionId, bool? consolidated, ReportingRepository repo, HttpContext context) =>
+            Handle(context, clientId, readReport: true, manage: true, () => repo.GetInvoiceEmailOptionsAsync(clientId, month, regionId, consolidated == true)));
         app.MapPost(invoice + "/email", (int clientId, ClientInvoiceEmailRequest request, ReportingRepository repo, HttpContext context) =>
             Handle(context, clientId, readReport: true, manage: true, () => repo.QueueInvoiceEmailAsync(clientId, currentUser(context).Id, request)));
 

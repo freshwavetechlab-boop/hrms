@@ -113,6 +113,9 @@ export function buildPayrollFormulaWorkbook(clientName: string, period: string, 
       headers.push(`${definition.label} [${definition.key}] input (${definition.unit === 'PercentPoints' ? 'percent points' : 'amount'})`)
     }
   }
+  // Keep all formula, named-input and attendance references at their existing positions.
+  const locationColumn = headers.length
+  headers.push('Work Location', 'State')
   if(headers.length>16384)throw Error('Too many component columns for Excel. Select a smaller roster.')
   const rows: XlsxCell[][] = [headers.map(cell => ({ value: String(cell), style: 'header' }))]
   const rules: XlsxCell[][] = [
@@ -137,6 +140,8 @@ export function buildPayrollFormulaWorkbook(clientName: string, period: string, 
     const row: XlsxCell[] = Array.from({ length: headers.length }, () => '')
     row[0] = { value: employee.employeeCode, style: 'text' }; row[1] = employee.employeeName; row[2] = calculation.templateId
     if (employee.location) row[2] = `${calculation.templateId} · ${employee.location.workLocationName}`
+    row[locationColumn] = employee.location?.workLocationName || employee.workLocationName || ''
+    row[locationColumn + 1] = employee.workState || ''
     row[3] = input(nativeAnnual)
     const target = calculation.lines.find(line => line.monthlyTarget != null)?.monthlyTarget ?? nativeAnnual / 12
     row[4] = nativeAnnual > 0 ? formula(excelCurrencyRound(`D${rowNumber}/12`), target) : input(target)

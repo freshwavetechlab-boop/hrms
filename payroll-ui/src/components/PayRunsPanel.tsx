@@ -1786,6 +1786,8 @@ function payrollRegisterColumns(selected: PayRun, review: ReturnType<typeof buil
   const columns: Column<RunEmployee>[] = [
     { key: 'employeeCode', label: 'Code', width: '110px' },
     { key: 'employeeName', label: 'Employee', width: '190px', render: employee => <>{employee.employeeName}<small>{employee.department || employee.employeeCode}</small></>, exportValue: row => `${row.employeeName} ${row.employeeCode}`.trim() },
+    { key: 'workLocationName', label: 'Work Location', width: '180px', wrap: true },
+    { key: 'workState', label: 'State', width: '145px', wrap: true },
     ...(review.employeeIssues.size ? [{
       key: 'blockingIssue', label: 'Blocking issue', width: '300px', wrap: true, sortable: false, filterable: false,
       value: (row: RunEmployee) => review.employeeIssues.get(row.employeeId)?.map(issue => `${issue.label}. ${issue.detail}`).join(' ') ?? '',
@@ -1872,7 +1874,7 @@ export function PayRunReview(p: {
   const calculated = !isHeld && !isProcessing && selected.status !== 'Failed'
   const componentDetailRows = useMemo(() => reviewView === 'Salary breakdown' ? buildPayrollComponentDetailRows(selected.employees) : [], [selected.employees, reviewView])
   const columns = payrollRegisterColumns(selected, review, [])
-  const employeeColumns = columns.filter(column => ['employeeName', 'blockingIssue', 'presentDays', 'payableDays', 'grossPay', 'deductions', 'netPay', 'previousNetPay', 'netPayVariance', 'varianceReason'].includes(String(column.key)))
+  const employeeColumns = columns.filter(column => ['employeeName', 'workLocationName', 'workState', 'blockingIssue', 'presentDays', 'payableDays', 'grossPay', 'deductions', 'netPay', 'previousNetPay', 'netPayVariance', 'varianceReason'].includes(String(column.key)))
     .map(column => {
       if (column.key === 'employeeName') return { ...column, width: '205px', wrap: profileWarnings.size > 0, value: (row: RunEmployee) => `${row.employeeName} ${row.employeeCode}`,
         render: (row: RunEmployee) => <span className="payroll-review-person"><strong>{row.employeeName}</strong><small>{row.employeeCode}{row.isSkipped && ' · Skipped'}</small>
@@ -2032,11 +2034,13 @@ function buildSalaryRegisterColumns(rows: RunEmployee[]): Column<RunEmployee>[] 
     }))
 }
 
-type PayrollComponentDetailRow = { id: string; employeeCode: string; employeeName: string; department: string; category: string; componentRole: string; statutoryType: string; componentCode: string; componentName: string; monthlyRate: number; amount: number; proRata: string }
+type PayrollComponentDetailRow = { workLocationName: string; workState: string; id: string; employeeCode: string; employeeName: string; department: string; category: string; componentRole: string; statutoryType: string; componentCode: string; componentName: string; monthlyRate: number; amount: number; proRata: string }
 
 const componentDetailColumns: Column<PayrollComponentDetailRow>[] = [
   { key: 'employeeCode', label: 'Code', width: '110px' },
   { key: 'employeeName', label: 'Employee', width: '190px', render: row => <>{row.employeeName}<small>{row.department || row.employeeCode}</small></>, exportValue: row => `${row.employeeName} ${row.employeeCode}`.trim() },
+  { key: 'workLocationName', label: 'Work Location', width: '180px', wrap: true },
+  { key: 'workState', label: 'State', width: '145px', wrap: true },
   { key: 'category', label: 'Category', width: '130px' },
   { key: 'componentRole', label: 'Role', width: '170px' },
   { key: 'statutoryType', label: 'Statutory', width: '150px', render: row => row.statutoryType && row.statutoryType !== 'None' ? row.statutoryType : '-', exportValue: row => row.statutoryType },
@@ -2058,6 +2062,7 @@ function buildPayrollComponentDetailRows(rows: RunEmployee[]): PayrollComponentD
         employeeCode: employee.employeeCode,
         employeeName: employee.employeeName,
         department: employee.department,
+        workLocationName: employee.workLocationName ?? '', workState: employee.workState ?? '',
         category,
         componentRole: lineRole(line),
         statutoryType: lineStatutoryType(line),

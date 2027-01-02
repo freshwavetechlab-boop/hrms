@@ -79,9 +79,10 @@ WHERE e.ClientId=@ClientId AND e.Id IN @Ids AND "+EmployeeEmploymentRules.Eligib
         var rawSetup=System.Text.Json.Nodes.JsonNode.Parse(json)!;
         var rawTemplates=rawSetup["salaryStructures"]!.AsArray().OfType<System.Text.Json.Nodes.JsonObject>().ToDictionary(t=>t["id"]!.ToString());
         var rawMasters=rawSetup["salaryComponents"]!.AsArray().OfType<System.Text.Json.Nodes.JsonObject>().ToList();
-        var locationNames = request.IncludeLocationParts
-            ? (await db.QueryAsync<(int Id,string Name)>("SELECT Id,Name FROM worklocations WHERE ClientId=@ClientId",new{request.ClientId},tx)).ToDictionary(row=>row.Id,row=>row.Name)
-            : new Dictionary<int,string>();
+        var sites = (await db.QueryAsync<(int Id, string Name, string State)>(
+            "SELECT Id,Name,TRIM(COALESCE(State,'')) FROM worklocations WHERE ClientId=@ClientId", new { request.ClientId }, tx))
+            .ToDictionary(site => site.Id);
+        var locationNames = sites.ToDictionary(pair => pair.Key, pair => pair.Value.Name);
         var output=new List<PayrollFormulaWorkbookEmployee>();
         if(request.WorkLocationId>0 && !locationNames.ContainsKey(request.WorkLocationId))
             throw new InvalidOperationException("The workbook location does not belong to this client.");
@@ -129,6 +130,14 @@ WHERE e.ClientId=@ClientId AND e.Id IN @Ids AND "+EmployeeEmploymentRules.Eligib
             if(rows.Any(employee=>!output.Any(row=>row.EmployeeId==employee.Id && row.Location?.WorkLocationId==request.WorkLocationId)))
                 throw new InvalidOperationException("A selected employee has no reviewed attendance part in this location. Refresh the location roster.");
             output=output.Where(row=>row.Location?.WorkLocationId==request.WorkLocationId).ToList();
+        }
+        // Append display metadata after calculations, leaving the editable attendance rows unchanged.
+        for (var i = 0; i < output.Count; i++)
+        {
+            var row = output[i];
+            var siteId = row.Location?.WorkLocationId ?? data.Employees[row.EmployeeId].WorkLocationId;
+            var site = sites.GetValueOrDefault(siteId);
+            output[i] = row with { WorkLocationName = site.Name ?? "", WorkState = site.State ?? "" };
         }
         await tx.RollbackAsync(token); return output;
     }

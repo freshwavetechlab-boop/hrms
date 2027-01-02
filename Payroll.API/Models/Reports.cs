@@ -11,6 +11,7 @@ public class ReportFilter
     public string? Department { get; set; }
     public int? WorkLocationId { get; set; }
     public int? BillingRegionId { get; set; }
+    public string? BillingState { get; set; }
     public string? FromDate { get; set; }
     public string? ToDate { get; set; }
     public string? Month { get; set; }

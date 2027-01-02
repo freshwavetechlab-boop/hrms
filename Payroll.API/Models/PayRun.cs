@@ -120,6 +120,8 @@ public sealed record PayrollReconciliationEmployee(int EmployeeId, string Employ
 
 public class PayRunEmployee
 {
+    public string WorkLocationName { get; set; } = "";
+    public string WorkState { get; set; } = "";
     public int Id { get; set; }
     public int PayRunId { get; set; }
     public int EmployeeId { get; set; }

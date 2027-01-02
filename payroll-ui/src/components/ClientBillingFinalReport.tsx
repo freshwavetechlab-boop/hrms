@@ -15,6 +15,8 @@ import { runReportResult, type ReportResult } from '../services/reportingService
 import { getPublicOrganizationBrand } from '../services/settingsService'
 import type { Client } from '../types/payroll'
 import { billingHeaderLabels, billingMonthLabel, clientBillingFinalSheet, clientBillingFinalTotals, isBillingDayColumn, regionalBillingSheet, type BillingReportRow } from '../utils/clientBillingFinalWorkbook'
+import RegionalInvoiceMail from './RegionalInvoiceMail'
+import { billingStates } from '../utils/billingStates'
 import { regionalInvoiceWorkbook } from '../utils/regionalInvoiceWorkbook'
 import type { BillingReportScopes } from '../utils/billingInvoiceLayout'
 import { downloadXlsx } from '../utils/xlsx'
@@ -39,6 +41,7 @@ export default function ClientBillingFinalReport() {
 function BillingWorkspace({ userId, scopedClientId, canEmail }: { userId?: number; scopedClientId: number; canEmail: boolean }) {
   const [params, setParams] = useSearchParams()
   const [reload, setReload] = useState(0)
+  const [mailScope, setMailScope] = useState<string>()
   const [invoiceAction, setInvoiceAction] = useState<{ scope: string; action: 'preview' | 'workbook' | 'email' }>()
   const [visibleReport, setVisibleReport] = useState<{ source: ReportResult; rows: BillingReportRow[] }>()
   const [includeTotal, setIncludeTotal] = useState(true)
@@ -61,11 +64,17 @@ function BillingWorkspace({ userId, scopedClientId, canEmail }: { userId?: numbe
   const chosenRegion = kind === 'region' ? scopes?.regions.find(region => region.id === Number(chosenId)) : undefined
   const chosenLocation = kind === 'location' ? scopes?.locations.find(location => location.id === Number(chosenId)) : undefined
   const regional = !!scopes?.regionMode
-  const billingRegionId = chosenRegion?.id
+  const states = billingStates(scopes)
+  const state = kind === 'state' ? states.find(s => s.name === chosenId) : undefined
+  const exactRegion = state?.covered && state.regions.length === 1 ? state.regions[0] : undefined
+  const billingRegionId = chosenRegion?.id ?? exactRegion?.id
+  const billingState = !billingRegionId && !state?.wholeClient ? state?.name : undefined
+  const invalidScope = !!selectedScope && !chosenLocation && !chosenRegion && !state
   const workLocationId = chosenLocation?.id
-  const invoiceRegion = chosenRegion ?? (chosenLocation ? scopes?.regions.find(region =>
+  const invoiceRegion = chosenRegion ?? exactRegion ?? (chosenLocation ? scopes?.regions.find(region =>
     region.locationIds.length === 1 && region.locationIds[0] === chosenLocation.id) : undefined)
-  const invoiceAllowed = !!scopes && (!chosenLocation || !!invoiceRegion)
+  const invoiceAllowed = !!scopes && !invalidScope && (state ? !!exactRegion || (!regional && state.wholeClient) : !chosenLocation || !!invoiceRegion)
+  const stateBundle = !!state && regional && state.covered && state.regions.length > 1
   useEffect(() => {
     if (!clientId) return
     const request = new AbortController()
@@ -79,8 +88,8 @@ function BillingWorkspace({ userId, scopedClientId, canEmail }: { userId?: numbe
   useEffect(() => {
     if (!scopedClientId && requestedClient && requestedClient === clientId) setPreferredClient(requestedClient)
   }, [scopedClientId, requestedClient, clientId, setPreferredClient])
-  const exportName = client ? `${clientExportLabel(client)}-${client.id}-${month}-client-billing-final${billingRegionId ? '-region-' + billingRegionId : workLocationId ? '-location-' + workLocationId : ''}` : ''
-  const scope = `${clientId}:${month}:${billingRegionId ?? ''}:${workLocationId ?? ''}:${reload}`
+  const exportName = client ? `${clientExportLabel(client)}-${client.id}-${month}-client-billing-final${billingRegionId ? '-region-' + billingRegionId : workLocationId ? '-location-' + workLocationId : state ? '-' + state.name : ''}` : ''
+  const scope = `${selectedScope}:${clientId}:${month}:${billingRegionId ?? ''}:${workLocationId ?? ''}:${reload}`
   const current = response?.scope === scope ? response : undefined
   const [labels, setLabels] = useSessionPreference<string[]>(`billing.final.labels:${userId}:${clientId ?? 0}`, [...billingHeaderLabels])
   const [choice, setChoice] = useSessionPreference(`billing.final.columns:${userId}:${clientId ?? 0}`, defaultColumnChoice)
@@ -151,11 +160,11 @@ function BillingWorkspace({ userId, scopedClientId, canEmail }: { userId?: numbe
   }, [reload])
 
   useEffect(() => {
-    if (!clientId || !monthLabel || (current && !needsFields) || fieldError) return
+    if (!clientId || !scopes || invalidScope || !monthLabel || (current && !needsFields) || fieldError) return
     const request = new AbortController()
     const fields: string[] = JSON.parse(fieldKey)
     const load = async () => {
-      const reply = await runReportResult(reportCode, clientId, { month, employeeFields: fields, billingRegionId, workLocationId }, { signal: request.signal, loader: !current })
+      const reply = await runReportResult(reportCode, clientId, { month, employeeFields: fields, billingRegionId, billingState, workLocationId }, { signal: request.signal, loader: !current })
       if (request.signal.aborted) return
       const error = !reply.ok ? reply.error || 'Unable to load the final report.'
         : reply.data.columns.includes('Invoice') ? '' : 'This API version does not provide Client Billing Final Report. Update the Payroll API and refresh.'
@@ -165,7 +174,7 @@ function BillingWorkspace({ userId, scopedClientId, canEmail }: { userId?: numbe
     // Combine quick picker changes while keeping the open dropdown usable.
     const timer = window.setTimeout(() => void load(), current ? 180 : 0)
     return () => { window.clearTimeout(timer); request.abort() }
-  }, [clientId, month, monthLabel, billingRegionId, workLocationId, scope, current, needsFields, fieldKey, fieldError])
+  }, [clientId, month, monthLabel, billingRegionId, billingState, workLocationId, scopes, invalidScope, scope, current, needsFields, fieldKey, fieldError])
 
   function setFilter(name: string, value: string) {
     const next = new URLSearchParams(params)
@@ -179,9 +188,9 @@ function BillingWorkspace({ userId, scopedClientId, canEmail }: { userId?: numbe
     : ''
   const reportSheet = (rows: BillingReportRow[]) => clientBillingFinalSheet(headings, selected, rows, includeTotal, custom)
   const workbookRows = visibleReport && visibleReport.source === result ? visibleReport.rows : undefined
-  const workbookReady = invoiceAllowed && !!current && !current.error && brand !== undefined && !needsFields && selected.length > 0 && !!workbookRows?.length
-  const allRegions = regional && !chosenRegion && !chosenLocation
-  const exportRegions = invoiceRegion ? [invoiceRegion] : allRegions ? scopes?.regions ?? [] : []
+  const workbookReady = (invoiceAllowed || stateBundle) && !!current && !current.error && brand !== undefined && !needsFields && selected.length > 0 && !!workbookRows?.length
+  const allRegions = regional && !selectedScope
+  const exportRegions = invoiceRegion ? [invoiceRegion] : stateBundle ? state.regions : allRegions ? scopes?.regions ?? [] : []
   const controller = useRef<AbortController | null>(null)
   const [batch, setBatch] = useState<{ source: ReportResult; completed: number; error?: string }>()
   const activeBatch = batch?.source === result ? batch : undefined
@@ -230,20 +239,25 @@ function BillingWorkspace({ userId, scopedClientId, canEmail }: { userId?: numbe
     </PageHeaderPortal>}
     <PageHeaderPortal slot="client-billing-final-page-controls"><div className="billing-final-toolbar">
       <label>Payroll month <input type="month" value={month} onChange={event => setFilter('month', event.target.value)} /></label>
-      {(regional || !!scopes?.locations.length) && <Select aria-label="Billing region or work location" showSearch optionFilterProp="label"
-        value={chosenRegion ? `region:${chosenRegion.id}` : chosenLocation ? `location:${chosenLocation.id}` : ''}
+      {!!clientId && <Select aria-label="Billing region or work location" showSearch optionFilterProp="label"
+        value={selectedScope}
         popupMatchSelectWidth={false} style={{ minWidth: 180, maxWidth: '100%' }} onChange={value => setFilter('billingScope', value)}
-        options={[{ value: '', label: regional ? 'All billing regions' : 'All work locations' },
+        options={[{ value: '', label: 'All billing regions' },
+          { label: 'States', options: states.map(s => ({ value: 'state:' + s.name, label: s.name + ' (State)' })) },
           { label: 'Billing regions', options: (scopes?.regions ?? []).map(region => ({ value: `region:${region.id}`, label: region.name })) },
           { label: 'Work locations', options: (scopes?.locations ?? []).map(location => ({ value: `location:${location.id}`, label: location.name })) }]} />}
       <Button type="primary" title={invoiceAllowed ? undefined : 'Select the billing region that includes this work location'}
         disabled={!clientId || !monthLabel || !invoiceAllowed} onClick={() => setInvoiceAction({ scope, action: 'preview' })}>
         {regional && !invoiceRegion ? 'View saved invoice' : 'Generate invoice'}
       </Button>
-      {canEmail && <Button icon={<MailOutlined />} disabled={!clientId || !monthLabel || !invoiceAllowed}
+      {canEmail && (allRegions || stateBundle) && <Button icon={<MailOutlined />} disabled={!clientId || !monthLabel || !exportRegions.length}
+        onClick={() => setMailScope(scope)}>Send region-wise emails</Button>}
+      {canEmail && !allRegions && !stateBundle && <Button icon={<MailOutlined />} disabled={!clientId || !monthLabel || !invoiceAllowed}
         onClick={() => setInvoiceAction({ scope, action: 'email' })}>Email invoice</Button>}
       <Button icon={<ReloadOutlined />} aria-label="Refresh final report" title="Refresh final report" onClick={() => setReload(value => value + 1)} />
     </div></PageHeaderPortal>
+    {canEmail && mailScope === scope && client && (allRegions || stateBundle) && <RegionalInvoiceMail key={scope}
+      clientId={client.id} clientName={client.name} month={month} regions={exportRegions} allowOffice={allRegions} onClose={() => setMailScope(undefined)} />}
     {invoiceAction?.scope === scope && client && <ClientInvoiceDrawer key={scope} clientId={client.id} month={month} clientName={client.name}
       regionId={invoiceRegion?.id} regionName={invoiceRegion?.name} noPayrollMessage={noPayrollMessage} requestedAction={invoiceAction.action}
       onWorkbookExport={workbookReady && workbookRows ? async (invoice, issued) => {
@@ -254,6 +268,10 @@ function BillingWorkspace({ userId, scopedClientId, canEmail }: { userId?: numbe
       } : undefined} onClose={() => setInvoiceAction(undefined)} />}
     <div className="card billing-final-sheet">
       {scopesResponse?.clientId === clientId && scopesResponse?.error && <Alert type="warning" showIcon message={scopesResponse.error} />}
+      {invalidScope && scopes && <Alert type="warning" message="That scope is unavailable. Select a billing state or region." />}
+      {state && !invoiceAllowed && <Alert type="info" showIcon message={stateBundle
+        ? 'Each billing region in this state has a separate invoice. Use Excel with invoice or select a region.'
+        : 'State report only. Configure a matching region in Invoice Templates to issue invoices. Whole-client and cross-state adjustments stay with their full scope.'} />}
       {regional && !scopes?.regions.length && <Alert type="info" showIcon message="Set up billing regions and their work locations in Invoice Templates." />}
       {!!result?.billingIssues?.length && <Alert showIcon type="warning" message={`${result.billingIssues.length} payroll allocations need review`}
         description={<details><summary>Show allocation issues</summary><ul>{result.billingIssues.map(issue => <li key={issue}>{issue}</li>)}</ul></details>} />}

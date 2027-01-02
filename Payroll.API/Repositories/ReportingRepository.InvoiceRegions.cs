@@ -17,8 +17,12 @@ public partial class ReportingRepository
             r => r.Value.Deserialize<ClientInvoiceTemplate>(InvoiceJson) ?? throw new InvalidOperationException("A saved regional invoice template is unavailable."));
     }
 
-    private static Task<IEnumerable<BillingReportLocation>> ReadBillingLocations(MySqlConnection db, MySqlTransaction? tx, int clientId) =>
-        db.QueryAsync<BillingReportLocation>("SELECT Id,Name,IsActive Active FROM worklocations WHERE ClientId=@clientId ORDER BY Name,Id", new { clientId }, tx);
+    private static async Task<IEnumerable<BillingReportLocation>> ReadBillingLocations(MySqlConnection db, MySqlTransaction? tx, int clientId)
+    {
+        var rows = await db.QueryAsync<(int Id, string Name, bool Active, string State)>(
+            "SELECT Id,Name,IsActive,TRIM(COALESCE(State,'')) FROM worklocations WHERE ClientId=@clientId ORDER BY Name,Id", new { clientId }, tx);
+        return rows.Select(r => new BillingReportLocation(r.Id, r.Name, r.Active) { State = r.State });
+    }
 
     public async Task<BillingReportScopes> GetBillingReportScopesAsync(int clientId)
     {

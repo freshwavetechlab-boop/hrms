@@ -1,3 +1,4 @@
+import BillingContactsDrawer from '../components/BillingContactsDrawer'
 import { clientChoice, clientSelectProps } from '../components/ClientOption'
 import { usePayrollAgenticPage } from '../components/agentic/PayrollAgenticBridge'
 import { useEffect, useId, useRef, useState } from 'react'
@@ -1340,8 +1341,12 @@ export default function SettingsPage({ tab, onMessage }: { tab: SettingsTab; onM
     setClient(row)
     setClientDrawerOpen(true)
   }
+  const [contactsClient, setContactsClient] = useState<Client>()
   const clientActions = (row: Client) => <Space size={6} className="client-list-actions">
     <Button size="small" icon={<EyeOutlined />} aria-label={`View client ${row.name}`} onClick={() => setClientProfileId(row.id)}>View</Button>
+    {row.isActive && (session?.user.permissions.includes('settings.manage') || (session?.user.permissions.includes('billing.manage') &&
+      (!session.user.clientId || session.user.clientAccessMode === 'Selected'))) &&
+      <Button size="small" onClick={() => setContactsClient(row)}>Billing contacts</Button>}
     {canEditClients && <>
       <Button size="small" type="primary" disabled={savingClientLogoId === row.id} onClick={() => openClientEditor(row)}>Edit</Button>
       <Button size="small" disabled={deactivatingClient || savingClientLogoId === row.id} onClick={() => {
@@ -1395,6 +1400,7 @@ export default function SettingsPage({ tab, onMessage }: { tab: SettingsTab; onM
   return <form id={settingsFormId} className={tab === 'Statutory Setup' && statutoryTab === 'PF Policy Versions' ? 'pf-policy-settings-page' : undefined} onSubmit={event => { if (managesOwnData || dedicatedStatutoryTab || tab === 'Client Billing Configuration' || tab === 'Clients' || tab === 'Salary Templates' || tab === 'Payslip Templates' && payslip.theme === excelPayslipTheme) event.preventDefault(); else void saveAll(event) }}>
     {tab === 'Organization' && <AntCard size="small" className="settings-panel organization-settings-page" aria-label="Organization configuration"><PageTabs items={visibleOrganizationTabs} value={organizationTab} onChange={setOrganizationTab} label="Organization sections" />{renderOrganizationBody()}</AntCard>}
     {tab === 'Clients' && <>
+      {contactsClient && <BillingContactsDrawer clientId={contactsClient.id} clientName={contactsClient.name} onClose={() => setContactsClient(undefined)} />}
       <PageHeaderPortal slot="clients-view-controls">
         <Segmented aria-label="Client display view" options={[{ value: 'Cards', label: 'Card view' }, { value: 'Table', label: 'Table view' }]} value={clientView}
           onChange={value => setClientView(value === 'Cards' ? 'Cards' : 'Table')} />

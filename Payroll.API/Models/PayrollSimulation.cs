@@ -105,6 +105,8 @@ public sealed record PayrollFormulaWorkbookRequest(int ClientId, string PayPerio
 public sealed record PayrollFormulaWorkbookEmployee(int EmployeeId,string EmployeeCode,string EmployeeName,PayrollSimulationResult Calculation,bool ReviewedExtraDutyUnits=false)
 {
     public PayrollFormulaWorkbookLocation? Location { get; init; }
+    public string WorkLocationName { get; init; } = "";
+    public string WorkState { get; init; } = "";
     [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public NamedFormulaInputContext? NamedInputs { get; init; }
 }

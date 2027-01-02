@@ -32,7 +32,10 @@ public sealed record ClientInvoiceTemplate
 }
 
 public sealed record ClientInvoiceBank(string BankName, string AccountNumber, string Ifsc, string BankAddress);
-public sealed record BillingReportLocation(int Id, string Name, bool Active);
+public sealed record BillingReportLocation(int Id, string Name, bool Active)
+{
+    public string State { get; init; } = "";
+}
 public sealed record BillingInvoiceRegion(int Id, string Name, IReadOnlyList<int> LocationIds);
 public sealed record BillingReportScopes(bool RegionMode, IReadOnlyList<BillingReportLocation> Locations, IReadOnlyList<BillingInvoiceRegion> Regions);
 
@@ -46,11 +49,14 @@ public sealed record ClientInvoiceLayoutAmounts(decimal Wages, List<ClientInvoic
 public sealed record ClientInvoiceRequest(string Month, string? InvoiceNumber, string? InvoiceDate, bool ApplySeal = false, string? PreviewKey = null, int? RegionId = null);
 public sealed record ClientInvoiceCopyRequest(string Month, bool ApplySeal = false, int? RegionId = null);
 public sealed record ClientInvoiceEmailRequest(string Month, string RecipientEmail, bool ApplySeal = false,
-    List<string>? Cc = null, string? FromEmail = null, int? RegionId = null);
+    List<string>? Cc = null, string? FromEmail = null, int? RegionId = null,
+    bool IncludeExcel = false, bool Consolidated = false, bool IncludeIdentifiers = false, int? ContactRevision = null,
+    string[]? InvoiceNumbers = null);
 public sealed record ClientInvoiceEmailReceipt(long QueueId, string Status, string RecipientEmail, bool ApplySeal,
-    IReadOnlyList<string>? Cc = null);
+    IReadOnlyList<string>? Cc = null, bool IncludeExcel = false, bool IncludeIdentifiers = false);
 public sealed record ClientInvoiceEmailOptions(string RecipientEmail, string FromEmail, string FromName, bool Ready,
-    string Reason, ClientInvoiceEmailReceipt? Delivery, IReadOnlyList<string> SuggestedCc);
+    string Reason, ClientInvoiceEmailReceipt? Delivery, IReadOnlyList<string> SuggestedCc,
+    string ContactName, string[] DefaultCc, string[] InvoiceNumbers, int ContactRevision, string ScopeName);
 public sealed record ClientInvoiceIssuer(string Name, string Address, string Pan, string Gstin, string State, string StateCode,
     string BankName, string AccountNumber, string Ifsc, string BankAddress, string Email1, string Email2);
 public sealed record ClientInvoiceGroup(string Designation, decimal? Rate, int Manpower, decimal Attendance, decimal Amount);

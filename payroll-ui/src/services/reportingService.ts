@@ -1,6 +1,6 @@
 import { getJson, getJsonResult, type ApiOptions } from './apiClient'
 export type ReportResult = { title: string; columns: string[]; optionalColumns?: string[]; employeeColumns?: string[]; salaryComponentColumns?: string[]; billingIssues?: string[]; rows: Record<string, string | number | boolean | null>[] }
-export type ReportFilters = { employmentType?: string; employeeCategory?: string; activeOnly?: boolean; month?: string; fromDate?: string; toDate?: string; payRunId?: number; employeeId?: number; componentCode?: string; employeeFields?: string[]; workLocationId?: number; billingRegionId?: number }
+export type ReportFilters = { employmentType?: string; employeeCategory?: string; activeOnly?: boolean; month?: string; fromDate?: string; toDate?: string; payRunId?: number; employeeId?: number; componentCode?: string; employeeFields?: string[]; workLocationId?: number; billingRegionId?: number; billingState?: string }
 const reportPath = (code: string, clientId: number, filters: ReportFilters = {}) => {
   const params = new URLSearchParams({ clientId: String(clientId) })
   if (filters.employmentType) params.set('employmentType', filters.employmentType)
@@ -13,6 +13,7 @@ const reportPath = (code: string, clientId: number, filters: ReportFilters = {})
   if (filters.employeeId) params.set('employeeId', String(filters.employeeId))
   if (filters.componentCode) params.set('componentCode', filters.componentCode)
   if (filters.workLocationId) params.set('workLocationId', String(filters.workLocationId))
+  if (filters.billingState) params.set('billingState', filters.billingState)
   if (filters.billingRegionId) params.set('billingRegionId', String(filters.billingRegionId))
   for (const field of filters.employeeFields ?? []) params.append('employeeFields', field)
   return `/api/reports/${code}?${params}`

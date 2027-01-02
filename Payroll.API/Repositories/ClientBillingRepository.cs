@@ -729,7 +729,10 @@ CREATE TABLE IF NOT EXISTS client_billing_cost_rule_lines (
         return Math.Max(0, n - 1);
     }
 
-    static byte[] BuildXlsx(params (string Name, IEnumerable<string[]> Rows)[] sheets)
+    static byte[] BuildXlsx(params (string Name, IEnumerable<string[]> Rows)[] sheets) =>
+        PackWorkbook(sheets.Select(sheet => (sheet.Name, Xml: SheetXml(sheet.Rows))).ToArray());
+
+    internal static byte[] PackWorkbook((string Name, string Xml)[] sheets, string? styles = null)
     {
         using var ms = new MemoryStream();
         using (var zip = new ZipArchive(ms, ZipArchiveMode.Create, true))
@@ -739,10 +742,10 @@ CREATE TABLE IF NOT EXISTS client_billing_cost_rule_lines (
             Add(zip, "[Content_Types].xml", $"""<?xml version="1.0" encoding="UTF-8"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/><Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/>{sheetOverrides}</Types>""");
             Add(zip, "_rels/.rels", """<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/></Relationships>""");
             Add(zip, "xl/_rels/workbook.xml.rels", $"""<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">{sheetRelationships}<Relationship Id="rId{sheets.Length + 1}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/></Relationships>""");
-            Add(zip, "xl/styles.xml", """<?xml version="1.0" encoding="UTF-8"?><styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><fonts count="1"><font><sz val="11"/><name val="Calibri"/></font></fonts><fills count="1"><fill><patternFill patternType="none"/></fill></fills><borders count="1"><border/></borders><cellStyleXfs count="1"><xf/></cellStyleXfs><cellXfs count="1"><xf/></cellXfs></styleSheet>""");
+            Add(zip, "xl/styles.xml", styles ?? """<?xml version="1.0" encoding="UTF-8"?><styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><fonts count="1"><font><sz val="11"/><name val="Calibri"/></font></fonts><fills count="1"><fill><patternFill patternType="none"/></fill></fills><borders count="1"><border/></borders><cellStyleXfs count="1"><xf/></cellStyleXfs><cellXfs count="1"><xf/></cellXfs></styleSheet>""");
             Add(zip, "xl/workbook.xml", WorkbookXml(sheets.Select((sheet, index) => (sheet.Name, index + 1))));
             foreach (var (sheet, index) in sheets.Select((sheet, index) => (sheet, index + 1)))
-                Add(zip, $"xl/worksheets/sheet{index}.xml", SheetXml(sheet.Rows));
+                Add(zip, $"xl/worksheets/sheet{index}.xml", sheet.Xml);
         }
         return ms.ToArray();
     }
@@ -774,7 +777,7 @@ CREATE TABLE IF NOT EXISTS client_billing_cost_rule_lines (
                         new XElement(XName.Get("is", "http://schemas.openxmlformats.org/spreadsheetml/2006/main"),
                             new XElement(XName.Get("t", "http://schemas.openxmlformats.org/spreadsheetml/2006/main"), cell ?? ""))))))))).ToString(SaveOptions.DisableFormatting);
 
-    static string Col(int n)
+    internal static string Col(int n)
     {
         var value = "";
         while (n > 0)

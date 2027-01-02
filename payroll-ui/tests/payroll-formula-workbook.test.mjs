@@ -160,3 +160,12 @@ test('approved adjustments with the same code remain separate and employer amoun
   assert.match(sheet.rows[1][12].formula, /J2-K2/)
   assert.ok(!sheet.rows[1][12].formula.includes('L2'))
 })
+
+test('work location and state follow all salary inputs without moving formula references', () => {
+  const employee = { ...fixture[0], workLocationName: 'SO-Etalin', workState: 'Arunachal Pradesh' }
+  const [sheet] = buildPayrollFormulaWorkbook('Synthetic', '2026-11', [employee])
+  assert.deepEqual(sheet.rows[0].slice(-2).map(c => c.value), ['Work Location', 'State'])
+  assert.deepEqual(sheet.rows[1].slice(-2), ['SO-Etalin', 'Arunachal Pradesh'])
+  assert.match(sheet.rows[1][12].formula, /J2-K2/)
+  assert.equal(sheet.rows[1][13].value, employee.calculation.net)
+})

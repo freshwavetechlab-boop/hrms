@@ -10,7 +10,7 @@ export type BillingInvoiceTemplate = {
   layout?: InvoiceCustomLayout | null
   bankOverride?: InvoiceBank | null
 }
-export type BillingReportScopes = { regionMode: boolean; locations: { id: number; name: string; active: boolean }[]
+export type BillingReportScopes = { regionMode: boolean; locations: { id: number; name: string; active: boolean; state?: string }[]
   regions: { id: number; name: string; locationIds: number[] }[] }
 
 export type InvoiceCustomLayout = {

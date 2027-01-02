@@ -144,7 +144,7 @@ public partial class ReportingRepository
             await db.ExecuteAsync("UPDATE clients SET InvoiceTemplateJson=JSON_SET(COALESCE(InvoiceTemplateJson,JSON_OBJECT()),'$.regionTemplates',CAST(@regionsJson AS JSON)) WHERE Id=@clientId",
                 new { clientId, regionsJson = JsonSerializer.Serialize(regions, InvoiceJson) }, tx);
         }
-        else await db.ExecuteAsync("UPDATE clients SET InvoiceTemplateJson=JSON_SET(CAST(@json AS JSON),'$.regionTemplates',COALESCE(JSON_EXTRACT(InvoiceTemplateJson,'$.regionTemplates'),JSON_OBJECT())) WHERE Id=@clientId",
+        else await db.ExecuteAsync("UPDATE clients SET InvoiceTemplateJson=JSON_SET(CAST(@json AS JSON),'$.billingContacts',COALESCE(JSON_EXTRACT(InvoiceTemplateJson,'$.billingContacts'),JSON_OBJECT('revision',0,'contacts',JSON_ARRAY())),'$.regionTemplates',COALESCE(JSON_EXTRACT(InvoiceTemplateJson,'$.regionTemplates'),JSON_OBJECT())) WHERE Id=@clientId",
             new { clientId, json }, tx);
         await tx.CommitAsync();
         return TemplateForEditor(regionId.HasValue ? cleaned : ResolveInvoiceTemplate(client with { TemplateJson = json }, clientId), canManageBank);

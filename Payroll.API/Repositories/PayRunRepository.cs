@@ -228,6 +228,7 @@ SELECT * FROM payrunemployees WHERE PayRunId = @Id ORDER BY EmployeeName;", new 
         if (payRun is not null)
         {
             payRun.Employees = (await results.ReadAsync<PayRunEmployee>()).ToList();
+            await LoadReviewLocationsAsync(connection, payRun);
             await ApplyLeaveBreakdownAsync(connection, payRun);
             await ApplyPreviousRunComparisonAsync(connection, payRun);
         }
