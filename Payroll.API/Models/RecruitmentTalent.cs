@@ -762,6 +762,7 @@ public class RecruitmentOffer
     public string FinalOfferMailMessage { get; set; } = "";
     public Guid? LastSentFinalOfferDocumentPublicId { get; set; }
     public string? DocumentUploadUrl { get; set; }
+    public List<string> DocumentIssues { get; set; } = [];
     public string Remarks { get; set; } = "";
     public string PipelineTransitionMessage { get; set; } = "";
     public int CreatedByUserId { get; set; }
@@ -776,6 +777,8 @@ public class SaveRecruitmentOffer
     public long? ExpectedOfferTemplateId { get; set; }
     public long? QuickSalaryTemplateId { get; set; }
     public Dictionary<string, decimal>? QuickSalaryAmounts { get; set; }
+    public Dictionary<string, string>? DocumentValues { get; set; }
+    public string? DocumentRevision { get; set; }
     public long Id { get; set; }
     public long ApplicationId { get; set; }
     public decimal OfferedCtc { get; set; }

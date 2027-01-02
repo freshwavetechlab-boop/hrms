@@ -25,6 +25,7 @@ type Props = {
   downloadLabel?: string
   downloadFileName?: string
   onReady?: (publicId: string, ready: boolean) => void
+  onCompleteDetails?: () => void
 }
 
 type PdfSource = Pick<Props, 'issuedPath' | 'publicId' | 'documentUrl' | 'rosterPreviewPath' | 'templatePreviewPath' | 'requestHeaders' | 'readPdf'>
@@ -108,7 +109,7 @@ function saveOfferPdf(blob: Blob, name: string) {
 
 // Both the admin portal and candidate action link use the existing secured
 // attachment reads. No public asset URL, new permission, or stored copy.
-export default function OfferLetterPreview({ issuedPath, publicId, documentUrl, readPdf, requestHeaders, rosterPreviewPath, templatePreviewPath, title = 'Offer letter', label = 'View offer', disabled = false, inline = false, downloadInPreview = false, directDownload = false, downloadLabel = 'Download offer', downloadFileName = title, onReady }: Props) {
+export default function OfferLetterPreview({ issuedPath, publicId, documentUrl, readPdf, requestHeaders, rosterPreviewPath, templatePreviewPath, title = 'Offer letter', label = 'View offer', disabled = false, inline = false, downloadInPreview = false, directDownload = false, downloadLabel = 'Download offer', downloadFileName = title, onReady, onCompleteDetails }: Props) {
   const [open, setOpen] = useState(false)
   const source = readPdf || issuedPath || templatePreviewPath || publicId || rosterPreviewPath || documentUrl || ''
   const [loadedPreview, setPreview] = useState<{ url: string; blob: Blob; source: typeof source } | null>(null)
@@ -184,7 +185,11 @@ export default function OfferLetterPreview({ issuedPath, publicId, documentUrl, 
   }
 
   const content = <>
-    {error && <Alert type="error" showIcon message={error} action={<Button size="small" onClick={() => setAttempt(value => value + 1)}>Retry</Button>} />}
+    {error && <Alert type="error" showIcon message={error} action={<Space wrap>
+      {onCompleteDetails && /complete the document details/i.test(error) && <Button type="primary" size="small"
+        onClick={() => { setOpen(false); onCompleteDetails() }}>Complete details</Button>}
+      <Button size="small" onClick={() => setAttempt(value => value + 1)}>Retry</Button>
+    </Space>} />}
     {!preview && !error && <Space role="status" style={{ justifyContent: 'center', minHeight: 180 }}><Spin />Opening secured offer letter…</Space>}
     {preview && (inline || downloadInPreview ? <PdfCanvasPreview blob={preview.blob} title="Offer letter PDF preview" onReady={ready => readyCallback.current?.(publicId || '', ready)} /> : <iframe title="Offer letter PDF preview" src={preview.url} style={{ width: '100%', flex: 1, minHeight: '70vh', border: 0 }} />)}
   </>

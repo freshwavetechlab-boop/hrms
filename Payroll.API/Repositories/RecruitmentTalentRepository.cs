@@ -2155,7 +2155,7 @@ WHERE o.Id=@Id AND (@ClientId IS NULL OR o.ClientId=@ClientId)", new { Id = id, 
     private static string OfferDocumentLockName(long applicationId) => "frevo:offer-document:" + applicationId.ToString(CultureInfo.InvariantCulture);
 
     private static Task<OfferLetterContext?> LetterContextAsync(MySqlConnection db, long offerId, int? clientId, long? templateId = null) =>
-        db.QueryFirstOrDefaultAsync<OfferLetterContext>(@"SELECT o.*,a.CandidateId,
+        db.QueryFirstOrDefaultAsync<OfferLetterContext>(@"SELECT o.*,a.CandidateId,c.CandidateCode,
 c.FirstName CandidateFirstName,c.LastName CandidateLastName,TRIM(CONCAT(COALESCE(c.FirstName,''),' ',COALESCE(c.LastName,''))) CandidateName,
  p.PositionTitle,p.PositionCode,p.JobLocation,c.Email CandidateEmail,c.Phone CandidatePhone,COALESCE(client.Name,'') ClientName,
  t.Id TemplateId,t.ClientId TemplateClientId,t.TemplateType,t.TemplateCode,t.SubjectTemplate,t.BodyTemplate,t.IsActive TemplateIsActive
@@ -2271,6 +2271,7 @@ AND NOT EXISTS(SELECT 1 FROM workflowinstances newer WHERE newer.ResourceType=i.
         var values = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
         {
             ["offerNumber"] = context.OfferNumber,
+            ["candidateCode"] = context.CandidateCode,
             ["candidateName"] = displayName,
             ["candidateFirstName"] = context.CandidateFirstName,
             ["candidateLastName"] = context.CandidateLastName,
@@ -2395,6 +2396,11 @@ AND NOT EXISTS (SELECT 1 FROM workflowstages later WHERE later.WorkflowId=instan
         else
         {
             byte[]? layoutLogo = null;
+            if (LayoutDocumentPdfService.IsLayout(context.BodyTemplate) && context.TemplateCode != IrctcQuickOfferContract.TemplateCode)
+            {
+                try { await ApplyLayoutFieldsAsync(db, context, values); }
+                catch (InvalidOperationException error) { return (null, error.Message); }
+            }
             if (LayoutDocumentPdfService.IsLayout(context.BodyTemplate) && organization?.LogoDataUrl is { } logo && logo.StartsWith("data:image/", StringComparison.OrdinalIgnoreCase) && logo.Contains(";base64,"))
             { try { layoutLogo = Convert.FromBase64String(logo[(logo.IndexOf(',') + 1)..]); } catch (FormatException) { } }
             (bytes, renderError) = templatePdf.Create(context.SubjectTemplate, context.BodyTemplate, values, layoutLogo, salaryBreakdown);
@@ -2559,8 +2565,22 @@ WHERE hiringCase.PositionId=@PositionId AND hiringCase.ClientId=@ClientId AND hi
         if (request.ExpiryDate.HasValue && request.ExpiryDate.Value.Date < today) return (null, "Offer expiry date cannot be in the past.");
         if (!backdated && request.ExpiryDate.HasValue && request.ExpiryDate.Value.Date > request.ProposedJoiningDate.Date)
             return (null, "Offer expiry date cannot be after the proposed joining date.");
+        DocumentFieldSnapshot? fieldSnapshot = null;
+        var documentIssues = new List<string>();
+        var fieldsChanged = false;
+        if (request.DocumentValues is not null || request.DocumentRevision is not null)
+        {
+            try
+            {
+                var current = (await DraftFieldsAsync(db, user, application.ClientId, request.ApplicationId, request.Id, pipelineOfferPolicy?.OfferTemplateId)).SingleOrDefault();
+                if (current is null) return (null, "This draft is no longer available. Refresh Offers.");
+                fieldSnapshot = ValidateFieldUpdate(current, request, out documentIssues);
+                fieldsChanged = fieldSnapshot.Values.Any(pair => current.Values[pair.Key] != pair.Value);
+            }
+            catch (InvalidOperationException error) { return (null, error.Message); }
+        }
         var termsChanged = existingOffer is not null
-            && (existingOffer.OfferedCtc != request.OfferedCtc || existingOffer.Currency != request.Currency
+            && (fieldsChanged || existingOffer.OfferedCtc != request.OfferedCtc || existingOffer.Currency != request.Currency
                 || existingOffer.ProposedJoiningDate.Date != request.ProposedJoiningDate.Date || existingOffer.ExpiryDate?.Date != request.ExpiryDate?.Date
                 || existingOffer.OfferTemplateId != pipelineOfferPolicy?.OfferTemplateId || existingOffer.Remarks != request.Remarks);
         var attachmentId = request.OfferLetterAttachmentPublicId;
@@ -2572,11 +2592,16 @@ WHERE hiringCase.PositionId=@PositionId AND hiringCase.ClientId=@ClientId AND hi
             if (validOfferLetter == 0) return (null, "Select a current global Offer Letter document linked to this candidate.");
         }
         long id;
+        string? number = null;
         if (request.Id <= 0)
         {
             var activeOffer = await db.ExecuteScalarAsync<int>("SELECT COUNT(*) FROM recruitment_offers WHERE ApplicationId=@ApplicationId AND Status NOT IN ('Rejected','Expired','Withdrawn')", new { request.ApplicationId });
             if (activeOffer > 0) return (null, "An active offer already exists for this application. Complete or withdraw it before creating another offer.");
-            var number = await NextNumberAsync(db, application.ClientId, "OFF", "OFF");
+            number = await NextNumberAsync(db, application.ClientId, "OFF", "OFF");
+        }
+        await using var offerTx = await db.BeginTransactionAsync();
+        if (request.Id <= 0)
+        {
             id = await db.ExecuteScalarAsync<long>(@"INSERT INTO recruitment_offers
 (OfferNumber,ApplicationId,ClientId,OfferedCtc,Currency,ProposedJoiningDate,ExpiryDate,Status,
  PipelineStageInstanceId,StageOfferConfigurationId,OfferTemplateId,BudgetBasis,ApprovedBudgetAmount,BudgetExposureAmount,
@@ -2607,7 +2632,7 @@ VALUES (@Number,@ApplicationId,@ClientId,@OfferedCtc,@Currency,@ProposedJoiningD
                 Attachment = attachmentId?.ToString(),
                 request.Remarks,
                 UserId = user.Id
-            });
+            }, offerTx);
         }
         else
         {
@@ -2638,19 +2663,22 @@ OfferLetterAttachmentPublicId=@Attachment,Remarks=@Remarks,UpdatedAt=UTC_TIMESTA
                 CandidateResponseValidityDays = pipelineOfferPolicy?.CandidateResponseValidityDays ?? 0,
                 Attachment = attachmentId?.ToString(),
                 request.Remarks
-            });
-            if (updated == 0 && !await db.ExecuteScalarAsync<bool>("SELECT EXISTS(SELECT 1 FROM recruitment_offers WHERE Id=@Id AND Status='Draft')", new { Id = id }))
+            }, offerTx);
+            if (updated == 0 && !await db.ExecuteScalarAsync<bool>("SELECT EXISTS(SELECT 1 FROM recruitment_offers WHERE Id=@Id AND Status='Draft')", new { Id = id }, offerTx))
                 return (null, "Offer status changed. Refresh before editing it.");
         }
         if (salarySetup is not null)
-            await WriteRecruitmentAuditAsync(db, "RecruitmentOffer", id, QuickOfferSalaryAudit, user.Id, salarySetup);
+            await WriteRecruitmentAuditAsync(db, "RecruitmentOffer", id, QuickOfferSalaryAudit, user.Id, salarySetup, offerTx);
+        if (fieldSnapshot is not null && fieldSnapshot.Values.Count > 0)
+            await WriteRecruitmentAuditAsync(db, "RecruitmentOffer", id, DocumentFieldsAudit, user.Id, fieldSnapshot, offerTx);
+        await offerTx.CommitAsync();
         await AddPositionTimelineAsync(db, application.PositionId, "Offer", $"Offer saved: {application.CandidateName}", request.Remarks, user.Id);
         var offerSummary = pipelineOfferPolicy is null
             ? $"{application.PositionTitle} / {request.Currency} {request.OfferedCtc:0.##}"
             : $"{application.PositionTitle} / {request.Currency} {request.OfferedCtc:0.##}; {pipelineOfferPolicy.BudgetBasis} budget {pipelineOfferPolicy.ApprovedBudgetAmount:0.##}; exposure {pipelineOfferPolicy.BudgetExposureAmount:0.##}; variance {pipelineOfferPolicy.VariancePercent:0.##}%";
         await WriteActivityAsync(db, application.ClientId, application.CandidateId, null, "RECRUITMENT", "OFFER_UPDATED", "Offer saved", offerSummary, "RecruitmentOffer", id.ToString(), user);
         await RefreshPositionCountersAsync(db, application.PositionId);
-        if (!attachmentId.HasValue && pipelineOfferPolicy?.OfferTemplateId is > 0
+        if (!attachmentId.HasValue && pipelineOfferPolicy?.OfferTemplateId is > 0 && documentIssues.Count == 0
             && RecruitmentPermissions.Has(user, "recruitment.offer.issue"))
         {
             try
@@ -2658,14 +2686,18 @@ OfferLetterAttachmentPublicId=@Attachment,Remarks=@Remarks,UpdatedAt=UTC_TIMESTA
                 var generated = await GenerateOfferLetterCoreAsync(db, id, user, "", "Automatic draft offer", CancellationToken.None,
                     renderOnDemand: request.RenderOnDemand);
                 if (generated.Row is not null) return generated;
+                documentIssues.Add(generated.Error);
                 logger.LogWarning("Draft offer {OfferId} was saved but automatic PDF generation needs attention: {Reason}", id, generated.Error);
             }
             catch (Exception error) when (error is InvalidOperationException or IOException or MySqlException)
             {
                 logger.LogError(error, "Draft offer {OfferId} was saved but its PDF could not be prepared.", id);
+                documentIssues.Add("The draft was saved. Retry the PDF preview before sending.");
             }
         }
-        return ((await OfferRowsAsync(db, user, application.Id, null)).FirstOrDefault(row => row.Id == id), "");
+        var saved = (await OfferRowsAsync(db, user, application.Id, null)).FirstOrDefault(row => row.Id == id);
+        if (saved is not null) saved.DocumentIssues = documentIssues;
+        return (saved, "");
     }
 
     public async Task<(RecruitmentOffer? Row, string Error)> UpdateOfferStatusAsync(long id, string status, string remarks, AuthUser user, bool? expectedApprovalRequired = null)
@@ -5060,8 +5092,8 @@ WHERE instance.ApplicationId=@ApplicationId AND instance.Status IN ('Active','Pa
         await transaction.CommitAsync();
     }
 
-    private static Task WriteRecruitmentAuditAsync(MySqlConnection db, string entityType, long entityId, string action, int userId, object payload) =>
-        db.ExecuteAsync("INSERT INTO recruitment_audit (EntityType,EntityId,Action,NewValueJson,ChangedByUserId) VALUES (@EntityType,@EntityId,@Action,@Json,@UserId)", new { EntityType = entityType, EntityId = entityId, Action = action, Json = JsonSerializer.Serialize(payload), UserId = userId });
+    private static Task WriteRecruitmentAuditAsync(MySqlConnection db, string entityType, long entityId, string action, int userId, object payload, MySqlTransaction? transaction = null) =>
+        db.ExecuteAsync("INSERT INTO recruitment_audit (EntityType,EntityId,Action,NewValueJson,ChangedByUserId) VALUES (@EntityType,@EntityId,@Action,@Json,@UserId)", new { EntityType = entityType, EntityId = entityId, Action = action, Json = JsonSerializer.Serialize(payload), UserId = userId }, transaction);
 
     private static Task WriteActivityAsync(MySqlConnection db, int clientId, long? candidateId, int? employeeId, string module, string eventType, string title, string summary, string resourceType, string resourceId, AuthUser user, string metadataJson = "{}", MySqlTransaction? transaction = null) =>
         db.ExecuteAsync(@"INSERT INTO person_activity_events (ClientId,CandidateId,EmployeeId,ModuleCode,EventType,EventTitle,EventSummary,ResourceType,ResourceId,ActorUserId,Visibility,IsSensitive,MetadataJson,OccurredAt) VALUES (@ClientId,@CandidateId,@EmployeeId,@Module,@EventType,@Title,@Summary,@ResourceType,@ResourceId,@UserId,'HR',FALSE,@MetadataJson,UTC_TIMESTAMP())", new { ClientId = clientId, CandidateId = candidateId, EmployeeId = employeeId, Module = module, EventType = eventType, Title = title, Summary = summary ?? "", ResourceType = resourceType, ResourceId = resourceId, UserId = user.Id, MetadataJson = ValidJson(metadataJson, "{}") }, transaction);
@@ -5701,6 +5733,7 @@ CREATE TABLE IF NOT EXISTS person_activity_events (
 
     private sealed class OfferLetterContext
     {
+        public string CandidateCode { get; set; } = "";
         public long Id { get; set; }
         public long? StageOfferConfigurationId { get; set; }
         public long? PipelineStageInstanceId { get; set; }

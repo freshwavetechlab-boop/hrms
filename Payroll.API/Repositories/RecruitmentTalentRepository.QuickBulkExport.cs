@@ -9,11 +9,15 @@ namespace Payroll.API.Repositories;
 
 public sealed partial class RecruitmentTalentRepository
 {
-    private sealed class BulkApplicationRow : RecruitmentCandidate
+    internal sealed class BulkApplicationRow : RecruitmentCandidate
     {
+        public int ApplicationClientId { get; set; }
         public long ApplicationId { get; set; }
         public string ApplicationCode { get; set; } = "";
         public long PositionId { get; set; }
+        public string PositionCode { get; set; } = "";
+        public string PositionTitle { get; set; } = "";
+        public string JobLocation { get; set; } = "";
         public long? JobPostingId { get; set; }
         public string StageName { get; set; } = "";
         public long? StageId { get; set; }
@@ -60,28 +64,55 @@ public sealed partial class RecruitmentTalentRepository
         await db.OpenAsync(cancellationToken);
         var irctcContract = await IrctcQuickOfferContract.FindReplacementAsync(db, clientId) is not null;
         var ids = postingIds.Distinct().ToArray();
-        if (ids.Length == 0)
+        if (ids.Length == 0 && !includeExisting)
         {
             var job = await BulkCandidateIntakeJobAsync(clientId);
             return new([new(0, job.Posting.PositionCode, job.Posting.PublicTitle, "", BulkTemplateStages(job))], [], irctcContract);
         }
+        // An unfiltered update workbook starts with scoped applications. A manually added
+        // application can have no posting at all, or belong to an older posting of the job.
+        var postings = ids.Length == 0 ? null : await SelectedBulkPostingsAsync(clientId, ids, user, pipelines);
+        var rows = includeExisting ? (await ReadBulkApplicationsAsync(db, clientId, postings, user, null, cancellationToken)).ToList() : [];
+        var graphIds = postings is null ? rows.Where(row => row.JobPostingId > 0).Select(row => row.JobPostingId!.Value).Distinct().ToArray() : ids;
+        var graphs = graphIds.Length == 0 ? [] : await RecruitmentPipelineRepository.ReadBulkCandidateTemplateGraphsAsync(db, clientId, graphIds, cancellationToken);
+        return BuildBulkCandidateTemplate(rows, postings, graphs, irctcContract);
+    }
+
+    private static async Task<RecruitmentJobPosting[]> SelectedBulkPostingsAsync(int clientId, long[] ids, AuthUser user, RecruitmentPipelineRepository pipelines)
+    {
         var postings = (await pipelines.GetJobPostingsAsync(clientId, user, ids))
             .Where(row => row.ClientId == clientId && row.Status is "Published" or "Closed").ToArray();
         if (postings.Length != ids.Length || postings.Select(job => job.PositionId).Distinct().Count() != postings.Length)
             throw new InvalidOperationException("Choose jobs available for this client.");
 
-        var graphs = await RecruitmentPipelineRepository.ReadBulkCandidateTemplateGraphsAsync(db, clientId, ids, cancellationToken);
+        return postings;
+    }
+
+    internal static RecruitmentQuickCandidateTemplate BuildBulkCandidateTemplate(List<BulkApplicationRow> rows,
+        RecruitmentJobPosting[]? postings, Dictionary<long, RecruitmentPipelineVersion> graphs, bool irctcContract)
+    {
+        var byPosition = rows.ToLookup(row => row.PositionId);
+        postings ??= byPosition.Select(group =>
+        {
+            var row = group.First();
+            return new RecruitmentJobPosting
+            {
+                Id = group.Select(item => item.JobPostingId).FirstOrDefault(id => id > 0) ?? 0,
+                PositionId = row.PositionId, PositionCode = row.PositionCode,
+                PositionTitle = row.PositionTitle, JobLocation = row.JobLocation
+            };
+        }).ToArray();
         var jobs = postings.Select(posting =>
         {
             var graph = graphs.GetValueOrDefault(posting.Id);
             var initial = graph?.Stages.OrderByDescending(stage => stage.IsInitial).ThenBy(stage => stage.DisplayOrder).ThenBy(stage => stage.Id).FirstOrDefault();
             var stages = graph is null || initial is null ? [] : BulkTemplateStages(new BulkJob(posting, graph, initial));
+            stages = stages.Concat(byPosition[posting.PositionId].Select(row => row.StageName))
+                .Where(name => !string.IsNullOrWhiteSpace(name)).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
             return new RecruitmentQuickCandidateJob(posting.Id, posting.PositionCode,
                 string.IsNullOrWhiteSpace(posting.PublicTitle) ? posting.PositionTitle : posting.PublicTitle, posting.JobLocation, stages);
         }).ToList();
-        if (!includeExisting) return new(jobs, [], irctcContract);
-        var rows = await ReadBulkApplicationsAsync(db, clientId, postings, user, null, cancellationToken);
-        return new(jobs, FormatBulkCandidateRows(rows, postings), irctcContract);
+        return new(jobs, FormatBulkCandidateRows(rows), irctcContract);
     }
 
     private static List<string> BulkTemplateStages(BulkJob job) =>
@@ -104,25 +135,16 @@ public sealed partial class RecruitmentTalentRepository
         RecruitmentPipelineRepository pipelines, CancellationToken cancellationToken)
     {
         RequireBulkCandidateAccess(user, clientId);
-        var jobs = await LoadBulkCandidateJobsAsync(clientId, postingIds, user, pipelines);
-        if (jobs.Count == 0 || jobs.Count != postingIds.Distinct().Count()
-            || jobs.Select(job => job.Posting.PositionId).Distinct().Count() != jobs.Count)
-            throw new InvalidOperationException("Choose jobs with an active hiring pipeline.");
-        await using var db = Db();
-        await db.OpenAsync(cancellationToken);
-        var postings = jobs.Select(job => job.Posting).ToArray();
-        var rows = await ReadBulkApplicationsAsync(db, clientId, postings, user, null, cancellationToken);
-        return FormatBulkCandidateRows(rows, postings);
+        return (await GetBulkCandidateTemplateAsync(clientId, postingIds, true, user, pipelines, cancellationToken)).Records;
     }
 
-    private static List<Dictionary<string, string>> FormatBulkCandidateRows(IEnumerable<BulkApplicationRow> rows, IReadOnlyCollection<RecruitmentJobPosting> postings)
+    private static List<Dictionary<string, string>> FormatBulkCandidateRows(IEnumerable<BulkApplicationRow> rows)
     {
-        var codes = postings.ToDictionary(job => job.PositionId, job => job.PositionCode);
         return rows.Select(row =>
         {
             var cells = new Dictionary<string, string>
             {
-                ["applicationCode"] = row.ApplicationCode, ["job"] = codes[row.PositionId],
+                ["applicationCode"] = row.ApplicationCode, ["job"] = row.PositionCode,
                 ["firstName"] = row.FirstName, ["lastName"] = row.LastName, ["email"] = row.Email, ["phone"] = row.Phone,
                 ["years"] = BulkNumber(row.TotalExperienceMonths / 12), ["months"] = BulkNumber(row.TotalExperienceMonths % 12),
                 ["title"] = row.CurrentTitle, ["company"] = row.CurrentCompany, ["location"] = row.CurrentLocation,
@@ -130,40 +152,52 @@ public sealed partial class RecruitmentTalentRepository
                 ["notice"] = BulkNumber(row.NoticePeriodDays), ["ats"] = BulkNumber(row.DisplayedScore), ["status"] = row.StageName,
                 ["annualCtc"] = BulkNumber(row.OfferedCtc), ["joining"] = row.ProposedJoiningDate?.ToString("dd-MM-yyyy", CultureInfo.InvariantCulture) ?? "",
             };
-            if (!string.IsNullOrWhiteSpace(row.EmployeeDetails))
-            {
-                using var details = JsonDocument.Parse(row.EmployeeDetails);
-                if (details.RootElement.ValueKind == JsonValueKind.Object)
-                    foreach (var key in BulkEmployeeKeys.Concat(IrctcOfferWorkbookFields.Keys))
-                        if (details.RootElement.TryGetProperty(key, out var value) && value.ValueKind == JsonValueKind.String)
-                            cells[key] = value.GetString() ?? "";
-            }
+            foreach (var (key, value) in ReadBulkEmployeeDetails(row)) cells[key] = value;
             return cells;
         }).ToList();
     }
 
-    private static async Task<IEnumerable<BulkApplicationRow>> ReadBulkApplicationsAsync(MySqlConnection db, int clientId,
-        IReadOnlyCollection<RecruitmentJobPosting> postings, AuthUser user, string[]? codes, CancellationToken cancellationToken)
+    private static Dictionary<string, string> ReadBulkEmployeeDetails(BulkApplicationRow row)
     {
-        if (postings.Count == 0 || codes is { Length: 0 }) return [];
+        var fields = new Dictionary<string, string>();
+        if (string.IsNullOrWhiteSpace(row.EmployeeDetails)) return fields;
+        using var details = JsonDocument.Parse(row.EmployeeDetails);
+        if (details.RootElement.ValueKind == JsonValueKind.Object)
+            foreach (var key in BulkEmployeeKeys.Concat(IrctcOfferWorkbookFields.Keys))
+                if (details.RootElement.TryGetProperty(key, out var value) && value.ValueKind == JsonValueKind.String)
+                    fields[key] = value.GetString() ?? "";
+        return fields;
+    }
+
+    internal static bool HasBulkDetailsChanges(BulkApplicationRow existing, decimal? atsScore, Dictionary<string, string> fields)
+    {
+        var saved = ReadBulkEmployeeDetails(existing);
+        return existing.ImportedScore != atsScore || fields.Any(item => item.Value != saved.GetValueOrDefault(item.Key, "").Trim());
+    }
+
+    private static async Task<IEnumerable<BulkApplicationRow>> ReadBulkApplicationsAsync(MySqlConnection db, int clientId,
+        IReadOnlyCollection<RecruitmentJobPosting>? postings, AuthUser user, string[]? codes, CancellationToken cancellationToken)
+    {
+        if (postings is { Count: 0 } || codes is { Length: 0 }) return [];
         var parameters = new DynamicParameters(new
         {
             ClientId = clientId, user.AssignedClientIds,
-            PostingIds = postings.Select(job => job.Id).Distinct().ToArray(), Codes = codes,
+            PostingIds = postings?.Select(job => job.Id).Distinct().ToArray(), Codes = codes,
             DetailsReason = BulkDetailsReason,
         });
-        var scope = await ApplicationsPageScopeAsync(db, user, parameters, cancellationToken, postings.Select(job => job.PositionId).Distinct().ToArray());
-        scope += " AND p.ClientId=a.ClientId AND (a.JobPostingId IS NULL OR a.JobPostingId IN @PostingIds)";
+        var scope = await ApplicationsPageScopeAsync(db, user, parameters, cancellationToken, postings?.Select(job => job.PositionId).Distinct().ToArray());
+        scope += " AND p.ClientId=a.ClientId";
+        if (postings is not null) scope += " AND (a.JobPostingId IS NULL OR a.JobPostingId IN @PostingIds)";
         if (codes is not null) scope += " AND a.ApplicationCode IN @Codes";
         return await db.QueryAsync<BulkApplicationRow>(new CommandDefinition($"""
-            SELECT c.*,a.Id ApplicationId,a.ApplicationCode,a.PositionId,a.JobPostingId,
+            SELECT c.*,a.ClientId ApplicationClientId,a.Id ApplicationId,a.ApplicationCode,a.PositionId,a.JobPostingId,p.PositionCode,p.PositionTitle,p.JobLocation,
                 COALESCE(stage.StageName,a.CurrentStage) StageName,stage.Id StageId,instance.PipelineVersionId,
                 COALESCE(s.OverrideScore,s.TotalScore,CAST(JSON_UNQUOTE(JSON_EXTRACT(details.MetadataJson,'$.AtsScore')) AS DECIMAL(6,2))) DisplayedScore,
                 CAST(JSON_UNQUOTE(JSON_EXTRACT(details.MetadataJson,'$.AtsScore')) AS DECIMAL(6,2)) ImportedScore,
                 CAST(JSON_EXTRACT(details.MetadataJson,'$.EmployeeDetails') AS CHAR) EmployeeDetails,
                 offer.OfferedCtc,offer.ProposedJoiningDate,offer.Status OfferStatus
             {PagePositionJoin}
-            JOIN recruitment_candidates c ON c.Id=a.CandidateId
+            JOIN recruitment_candidates c ON c.Id=a.CandidateId AND c.ClientId IN (0,a.ClientId)
             LEFT JOIN recruitment_application_pipeline_instances instance ON instance.ApplicationId=a.Id
             LEFT JOIN recruitment_application_stage_instances visit ON visit.Id=instance.CurrentStageInstanceId
             LEFT JOIN recruitment_pipeline_stages stage ON stage.Id=visit.PipelineStageId

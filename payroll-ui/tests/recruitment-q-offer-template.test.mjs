@@ -224,6 +224,16 @@ test('roster release with the same numeric ID uses the roster endpoint and retai
   assert.match(draft.props.rosterPreviewPath, /\/draft\?clientId=70/)
 })
 
+test('Quick Hiring never overrides a different active pipeline on a draft', () => {
+  const { offerMapping, selectedTemplatePreview } = load('components/recruitment-q/RecruitmentQOffer.tsx', {
+    react: { lazy: () => null }, '../RecruitmentOfferCtc': { approvedCtcColumn: () => null },
+  }, 'exports.offerMapping = offerMapping; exports.selectedTemplatePreview = selectedTemplatePreview')
+  const other = { id: 19, clientId: 55, status: 'Draft', stageOfferConfigurationId: 27 }
+  assert.equal(offerMapping(other, mapping), undefined)
+  assert.equal(selectedTemplatePreview({ clientId: 55, sourceId: 19, nativeOffer: other }, mapping), undefined)
+  assert.equal(offerMapping({ ...other, stageOfferConfigurationId: 17 }, mapping), mapping)
+})
+
 test('the Q Mode letter badge prioritizes the issued document even with a different template selected', () => {
   const { OfferBadgeDetails } = load('components/recruitment-q/RecruitmentQOffer.tsx', {
     '../../utils/offerAcceptance': load('utils/offerAcceptance.ts'),

@@ -93,10 +93,14 @@ export default function RecruitmentQBulkCandidates({ clientId, clientName, posit
     setBusy(true)
     try {
       const result = await postJson(`${root}/template?clientId=${clientId}&includeExisting=${includeExisting}`, selected, null as CandidateTemplate | null, options)
-      if (!result.ok || !result.data || result.data.jobs.length !== Math.max(1, selected.length))
+      if (!result.ok || !result.data || (selected.length > 0 && result.data.jobs.length !== selected.length))
         throw new Error('Could not download the template. Check the selected jobs and try again.')
       const { jobs, records } = result.data
-      downloadTemplate(jobs, records.length ? records : undefined, Boolean(result.data.irctcContract))
+      if (includeExisting && !records.length)
+        throw new Error(selected.length ? 'No saved applications for the selected jobs. Clear the job filter to include all available applications.'
+          : 'No saved applications are available for this client. Uncheck Include existing data to start a new workbook.')
+      if (!jobs.length) throw new Error('No jobs were returned. Reopen Bulk candidates and try again.')
+      downloadTemplate(jobs, includeExisting ? records : undefined, Boolean(result.data.irctcContract))
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : 'Could not download the workbook.')
     } finally { setBusy(false) }
@@ -114,9 +118,11 @@ export default function RecruitmentQBulkCandidates({ clientId, clientName, posit
         cells => Object.entries(cells).some(([key, value]) => key !== 'job' && value))
       if (workbookIssues.length) { setIssues(workbookIssues); return }
       batch.updateExisting ||= batch.rows.some(row => Boolean(row.cells.applicationCode))
+      if (includeExisting && !batch.updateExisting)
+        throw new Error('This is a new-candidate workbook. Download existing data to update applications, or uncheck Include existing data for a new import.')
       const result = await postJson(`${path}&confirm=false`, {
         postingIds: selected, rows: batch.rows, updateExisting: batch.updateExisting, resumeNames: currentResumes.map(resume => resume.name),
-        intake: selected.length ? undefined : { requestKey: batch.batchKey, replacement: hiring.replacement },
+        intake: selected.length || batch.updateExisting ? undefined : { requestKey: batch.batchKey, replacement: hiring.replacement },
       }, null as CandidateResult | null, options)
       if (!result.ok || !result.data) throw new Error('Could not check the Excel file. Check the jobs you selected and upload it again.')
       setIssues(result.data.issues)
@@ -133,7 +139,7 @@ export default function RecruitmentQBulkCandidates({ clientId, clientName, posit
     onBusy(true)
     const failures: QWorkbookIssue[] = []
     const positions = new Set<number>()
-    const autoJob = !selected.length
+    const autoJob = !selected.length && !updateExisting
     const intake = autoJob ? {
       requestKey: batch.batchKey, openings: rows.length, replacement: hiring.replacement,
       annualCtc: rows.reduce((max, row) => Math.max(max, Number(row.cells.annualCtc.replace(/,/g, '')) || 0), 0),
@@ -148,6 +154,7 @@ export default function RecruitmentQBulkCandidates({ clientId, clientName, posit
         const matched = resumes.filter(file => chunk.some(row => row.cells.resume.toLowerCase() === file.name.toLowerCase()))
         const codes = new Set(chunk.map(row => row.cells.job.toLowerCase()))
         const postingIds = jobs.filter(job => selected.includes(job.id) && codes.has(job.code.toLowerCase())).map(job => job.id)
+        if (selected.length && !postingIds.length) throw new Error('The job selection changed. Check the job codes and upload the file again.')
         const body = { postingIds, rows: chunk, updateExisting, intake, resumeNames: matched.map(file => file.name) }
         const url = `${path}&confirm=true`
         setProgress(`Processing ${start + 1}–${start + chunk.length} of ${rows.length} rows…`)
@@ -163,7 +170,7 @@ export default function RecruitmentQBulkCandidates({ clientId, clientName, posit
         drafts += result.data.offerDrafts
         start += chunk.length
       }
-      if (hiring.replacement && positions.size) {
+      if (!updateExisting && hiring.replacement && positions.size) {
         const replacement = await saveCandidateReplacement(clientId, [...positions], hiring.employeeIds)
         if (!replacement.ok) throw new Error(replacement.error || 'Candidates were saved. Could not finish the replacement.')
       }
@@ -188,7 +195,7 @@ export default function RecruitmentQBulkCandidates({ clientId, clientName, posit
       loading={busy && Boolean(batch)} onClick={() => void commit()}>{batch?.updateExisting ? 'Update candidates' : 'Import candidates'}</Button></Space>}>
     <Space direction="vertical" size="middle" style={{ width: '100%' }}>
       <RecruitmentQWorkbookErrors error={error} issues={issues} />
-      <RecruitmentQCandidateHiring clientId={clientId} value={hiring} onChange={setHiring} disabled={busy} />
+      {!includeExisting && !batch?.updateExisting && <RecruitmentQCandidateHiring clientId={clientId} value={hiring} onChange={setHiring} disabled={busy} />}
       <Select mode="multiple" aria-label="Jobs in the candidate workbook" placeholder="Choose jobs (optional)" style={{ width: '100%' }} loading={loading}
         value={selected} disabled={busy} optionFilterProp="jobLabel" optionLabelProp="jobLabel"
         onChange={ids => { setSelected(ids); setBatch(undefined); setIssues([]); setError(''); setProgress(''); setWorkbook(undefined) }}
@@ -202,16 +209,21 @@ export default function RecruitmentQBulkCandidates({ clientId, clientName, posit
           </div> }
         })} />
       <Space wrap>
-        <Button icon={<DownloadOutlined />} disabled={busy} onClick={() => void download()}>
+        <Button icon={<DownloadOutlined />} disabled={busy || loading} onClick={() => void download()}>
           Download candidate template{selected.length ? ` (${selected.length})` : ''}
         </Button>
-        <Checkbox checked={includeExisting} disabled={busy} onChange={event => setIncludeExisting(event.target.checked)}>Include existing data</Checkbox>
-        <Upload accept=".xlsx" showUploadList={false} disabled={busy} beforeUpload={file => { void preview(file); return false }}>
-          <Button icon={<UploadOutlined />} disabled={busy}>Upload completed Excel</Button>
+        <Checkbox checked={includeExisting} disabled={busy} onChange={event => {
+          setIncludeExisting(event.target.checked); setBatch(undefined); setIssues([]); setError(''); setProgress(''); setWorkbook(undefined)
+        }}>Include existing data</Checkbox>
+        <Upload accept=".xlsx" showUploadList={false} disabled={busy || loading} beforeUpload={file => { void preview(file); return false }}>
+          <Button icon={<UploadOutlined />} disabled={busy || loading}>Upload completed Excel</Button>
         </Upload>
       </Space>
-      <span>{selected.length ? 'Choose the Job Code in Excel to see its statuses. Keep the Application Code when editing a saved candidate.'
-        : 'The template uses the client’s Bulk Job when you leave jobs unselected.'}</span>
+      {includeExisting || batch?.updateExisting ? <Alert type="info" showIcon
+        message={selected.length ? 'Only applications for the selected jobs are included.' : 'All accessible applications for this client are included, including manually added candidates.'}
+        description="Keep the Application Code and Job Code. You can upload only the rows you edit. For draft letter fields, use Offers → Offer Excel." />
+        : <span>{selected.length ? 'Choose the Job Code in Excel to see its statuses.'
+          : 'The template uses the client’s Bulk Job when you leave jobs unselected.'}</span>}
       <label>Resume files (optional) <input type="file" multiple accept=".pdf,.doc,.docx,.odt,.rtf,.txt" disabled={busy}
         onChange={event => {
           const files = Array.from(event.target.files ?? [])

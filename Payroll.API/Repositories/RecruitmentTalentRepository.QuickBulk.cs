@@ -36,7 +36,7 @@ WHERE skipRequest.ApplicationId=a.Id AND skipRequest.Status='Applied' AND skipRe
             && stage.StageType is not ("Joining" or "Completed") && stage.StageCode is not ("HIRED" or "INTERNAL_JOINING")).ToList();
     }
 
-    private sealed record BulkCandidateRole(int RowNumber, BulkJob Job, RecruitmentPipelineStage? Target,
+    private sealed record BulkCandidateRole(int RowNumber, BulkJob? Job, RecruitmentPipelineStage? Target,
         SaveRecruitmentCandidate Candidate, string ResumeName, decimal? AtsScore, decimal? OfferedCtc, DateOnly? Joining,
         Dictionary<string, string> EmployeeDetails, BulkApplicationRow? Existing, bool SaveOfferDraft);
 
@@ -81,6 +81,15 @@ WHERE skipRequest.ApplicationId=a.Id AND skipRequest.Status='Applied' AND skipRe
             || !RecruitmentPermissions.Has(user, "recruitment.manage")) throw new UnauthorizedAccessException();
     }
 
+    internal static bool IsBulkCandidateUpdate(RecruitmentQuickCandidateBatch request) =>
+        request.UpdateExisting || request.Rows.Any(row => !string.IsNullOrWhiteSpace(row.Cells.GetValueOrDefault("applicationCode")));
+
+    private static readonly string[] BulkProfileKeys =
+        ["firstName", "lastName", "email", "phone", "title", "company", "location", "years", "months", "notice", "currentCtc", "expectedCtc"];
+
+    internal static bool SameBulkProfile(RecruitmentQuickBulkRow first, RecruitmentQuickBulkRow second) =>
+        BulkProfileKeys.All(key => (first.Cells.GetValueOrDefault(key)?.Trim() ?? "") == (second.Cells.GetValueOrDefault(key)?.Trim() ?? ""));
+
     internal async Task<RecruitmentQuickCandidateResult> BulkCandidatesAsync(int clientId, RecruitmentQuickCandidateBatch request,
         AuthUser user, bool confirm, IFormFileCollection? resumeFiles, RecruitmentPipelineRepository pipelines,
         RecruitmentPipelineActionService actions, RecruitmentCandidateActionRepository candidateActions, RecruitmentCaseRepository hiringCases,
@@ -89,14 +98,19 @@ WHERE skipRequest.ApplicationId=a.Id AND skipRequest.Status='Applied' AND skipRe
         RequireBulkCandidateAccess(user, clientId);
         if (request.PostingIds is null || request.Rows is not { Count: > 0 } || request.ResumeNames is null)
             throw new InvalidOperationException("Upload a candidate workbook with at least one row.");
-        var autoJob = request.PostingIds.Count == 0;
-        if (autoJob && (request.UpdateExisting || request.Intake is null || request.Intake.RequestKey == Guid.Empty))
-            throw new InvalidOperationException("Choose the original job when updating existing candidates, or download a fresh template for new candidates.");
         if (request.Rows.Any(row => row is null || row.RowNumber < 2 || row.Cells is null)
             || request.Rows.Select(row => row.RowNumber).Distinct().Count() != request.Rows.Count)
             throw new InvalidOperationException("Download a fresh template and copy your rows into it.");
 
-        var jobs = autoJob ? [await BulkCandidateIntakeJobAsync(clientId)] : await LoadBulkCandidateJobsAsync(clientId, request.PostingIds, user, pipelines);
+        var updateExisting = IsBulkCandidateUpdate(request);
+        var autoJob = !updateExisting && request.PostingIds.Count == 0;
+        if (autoJob && (request.Intake is null || request.Intake.RequestKey == Guid.Empty))
+            throw new InvalidOperationException("Download a fresh template for new candidates.");
+        // Existing records belong to their original application and pipeline, even without a public job.
+        List<BulkJob> jobs = updateExisting ? [] : autoJob ? [await BulkCandidateIntakeJobAsync(clientId)]
+            : await LoadBulkCandidateJobsAsync(clientId, request.PostingIds, user, pipelines);
+        var postingFilter = updateExisting && request.PostingIds.Count > 0
+            ? await SelectedBulkPostingsAsync(clientId, request.PostingIds.Distinct().ToArray(), user, pipelines) : null;
         var jobsByCode = jobs.ToLookup(job => job.Posting.PositionCode, StringComparer.OrdinalIgnoreCase);
         var emailKeys = request.Rows.Select(row => NormalizeEmail(row.Cells.GetValueOrDefault("email") ?? ""))
             .Where(email => email.Length is > 0 and <= 190).Distinct().ToArray();
@@ -108,7 +122,7 @@ FROM recruitment_candidates WHERE NormalizedEmail IN @Emails AND ProfileStatus<>
             .ToLookup(profile => profile.Email, StringComparer.OrdinalIgnoreCase);
         var codes = request.Rows.Select(row => row.Cells.GetValueOrDefault("applicationCode")?.Trim() ?? "")
             .Where(code => code.Length is > 0 and <= 80).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
-        var savedApplications = (await ReadBulkApplicationsAsync(previewDb, clientId, jobs.Select(job => job.Posting).ToArray(), user, codes, cancellationToken))
+        var savedApplications = (await ReadBulkApplicationsAsync(previewDb, clientId, postingFilter, user, codes, cancellationToken))
             .ToDictionary(row => row.ApplicationCode, StringComparer.OrdinalIgnoreCase);
         var phones = request.Rows.Select(row => NormalizePhone(row.Cells.GetValueOrDefault("phone") ?? ""))
             .Where(phone => phone.Length is >= 7 and <= 15).Distinct().ToArray();
@@ -118,7 +132,8 @@ WHERE NormalizedPhone IN @Phones AND ProfileStatus<>'Archived'", new { Phones = 
 SELECT p.Id PositionId,p.SalaryMax,p.BudgetAvailable,p.BudgetAmount,p.ApprovedPositions,
        r.SourceType='Quick Recruitment' IsQuick
 FROM recruitment_open_positions p JOIN recruitment_requisitions r ON r.Id=p.RequisitionId
-WHERE p.ClientId=@ClientId AND p.Id IN @Positions", new { ClientId = clientId, Positions = jobs.Select(job => job.Posting.PositionId).ToArray() }))
+WHERE p.ClientId=@ClientId AND p.Id IN @Positions", new { ClientId = clientId, Positions = jobs.Select(job => job.Posting.PositionId)
+    .Concat(savedApplications.Values.Select(row => row.PositionId)).Distinct().ToArray() }))
             .ToDictionary(row => row.PositionId);
         await previewDb.CloseAsync();
         var availableFiles = (confirm ? resumeFiles?.Select(file => file.FileName) ?? [] : request.ResumeNames)
@@ -127,6 +142,7 @@ WHERE p.ClientId=@ClientId AND p.Id IN @Positions", new { ClientId = clientId, P
         var roles = new List<BulkCandidateRole>();
         var seen = new Dictionary<(long PositionId, string Email), int>();
         var seenCodes = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var profilesInWorkbook = new Dictionary<long, RecruitmentQuickBulkRow>();
         var versions = new Dictionary<long, RecruitmentPipelineVersion?>();
         foreach (var row in request.Rows)
         {
@@ -159,20 +175,32 @@ WHERE p.ClientId=@ClientId AND p.Id IN @Positions", new { ClientId = clientId, P
             }
 
             var jobCode = autoJob && Cell("job").Length == 0 ? jobs[0].Posting.PositionCode : Cell("job");
-            var job = jobsByCode[jobCode].Take(2).ToArray();
-            if (job.Length != 1) Issue("Job Code", "Choose a job code from the selected jobs with an active application pipeline.");
             var code = Cell("applicationCode");
             var existing = savedApplications.GetValueOrDefault(code);
-            if (request.UpdateExisting && code.Length == 0 || code.Length > 0 && existing is null)
-                Issue("Application Code", "Keep the original Application Code from the downloaded file.");
-            if (existing is not null && job.Length == 1 && (existing.PositionId != job[0].Posting.PositionId
-                || existing.JobPostingId is > 0 && existing.JobPostingId != job[0].Posting.Id))
-                Issue("Job Code", "Keep the original job for this application.");
-            if (code.Length > 0 && !seenCodes.Add(code))
-                Issue("Application Code", "Keep just one row for this application.");
+            var matches = jobsByCode[jobCode].Take(2).ToArray();
+            var job = matches.Length == 1 ? matches[0] : null;
+            if (updateExisting)
+            {
+                if (existing is null)
+                {
+                    Issue("Application Code", "Keep the original Application Code and choose the matching jobs, or clear the job filter.");
+                    continue;
+                }
+                if (!existing.PositionCode.Equals(jobCode, StringComparison.OrdinalIgnoreCase))
+                    Issue("Job Code", "Keep the original job for this application.");
+                if (!seenCodes.Add(code))
+                    Issue("Application Code", "Keep just one row for this application.");
+                if (!profilesInWorkbook.TryAdd(existing.Id, row) && !SameBulkProfile(profilesInWorkbook[existing.Id], row))
+                    Issue("Application Code", $"This person also appears on row {profilesInWorkbook[existing.Id].RowNumber}. Keep their profile details the same across jobs, or upload only the row to change.");
+            }
+            else if (job is null)
+            {
+                Issue("Job Code", "Choose a job code from the selected jobs with an active application pipeline.");
+                continue;
+            }
             var email = Email("email", "Email", required: existing is null || existing.Email.Length > 0, current: existing?.Email);
-            if (job.Length == 1 && email.Length > 0 && !seen.TryAdd((job[0].Posting.PositionId, NormalizeEmail(email)), row.RowNumber))
-                Issue("Job Code", $"This candidate and job are also listed on row {seen[(job[0].Posting.PositionId, NormalizeEmail(email))]}.");
+            if (job is not null && email.Length > 0 && !seen.TryAdd((job.Posting.PositionId, NormalizeEmail(email)), row.RowNumber))
+                Issue("Job Code", $"This candidate and job are also listed on row {seen[(job.Posting.PositionId, NormalizeEmail(email))]}.");
             var firstName = Text("firstName", "First Name", 120, required: true);
             var lastName = Text("lastName", "Last Name", 120);
             var existingProfiles = profiles[NormalizeEmail(email)].Take(2).ToArray();
@@ -202,8 +230,8 @@ WHERE p.ClientId=@ClientId AND p.Id IN @Positions", new { ClientId = clientId, P
                 Issue("Resume File Name", "Select one resume with this exact filename.");
 
             var status = Cell("status");
-            var pipeline = job.Length == 1 ? job[0].Pipeline : null;
-            if (pipeline is not null && existing?.PipelineVersionId is long versionId && pipeline.Id != versionId)
+            var pipeline = job?.Pipeline;
+            if (existing?.PipelineVersionId is long versionId)
             {
                 if (!versions.TryGetValue(versionId, out var version))
                     versions[versionId] = version = await pipelines.GetPipelineVersionAsync(versionId, user);
@@ -213,9 +241,9 @@ WHERE p.ClientId=@ClientId AND p.Id IN @Positions", new { ClientId = clientId, P
                 (item.StageName.Equals(status, StringComparison.OrdinalIgnoreCase) || item.StageCode.Equals(status, StringComparison.OrdinalIgnoreCase)));
             var sameStage = existing is not null && (status.Equals(existing.StageName, StringComparison.OrdinalIgnoreCase) || selectedStage is not null && selectedStage.Id == existing.StageId);
             var stage = sameStage ? null : selectedStage;
-            if (job.Length == 1 && status.Length > 0 && !sameStage && (pipeline is null || stage is null
+            if (status.Length > 0 && !sameStage && (pipeline is null || stage is null
                 || stage.StageType is "Joining" or "Completed"
-                || RecruitmentPipelineRepository.BulkCandidatePath(pipeline, existing?.StageId ?? job[0].Initial.Id, stage.Id) is null))
+                || RecruitmentPipelineRepository.BulkCandidatePath(pipeline, existing?.StageId ?? job?.Initial.Id ?? 0, stage.Id) is null))
                 Issue("Status", "Use a job status the candidate can move to. If an interview is required, complete it before moving to Offer.");
             var ctc = Number("annualCtc", "Approved Annual CTC (INR/year)", 9999999999999999.99m);
             var joiningInput = Cell("joining");
@@ -224,7 +252,9 @@ WHERE p.ClientId=@ClientId AND p.Id IN @Positions", new { ClientId = clientId, P
             var existingJoining = existing?.ProposedJoiningDate is DateTime date ? DateOnly.FromDateTime(date) : (DateOnly?)null;
             var termsChanged = existing?.OfferedCtc != ctc || existingJoining != joining;
             var atOffer = selectedStage?.StageType == "Offer" || sameStage && pipeline?.Stages.Any(item => item.Id == existing?.StageId && item.StageType == "Offer") == true;
-            var saveOffer = stage?.StageType == "Offer" || atOffer && termsChanged;
+            var saveOffer = stage?.StageType == "Offer" || (atOffer || existing?.OfferStatus is not null) && termsChanged;
+            if (existing is not null && termsChanged && !saveOffer)
+                Issue("Approved Annual CTC (INR/year)", "Move this application to Offer before editing offer terms.");
             if (saveOffer)
             {
                 if (!RecruitmentPermissions.Has(user, "recruitment.offer.manage")) Issue("Status", "Ask a user who can create offers to import this row.");
@@ -233,8 +263,8 @@ WHERE p.ClientId=@ClientId AND p.Id IN @Positions", new { ClientId = clientId, P
                 if (ctc is null or <= 0) Issue("Approved Annual CTC (INR/year)", "Enter a positive approved annual CTC for Offer.");
                 if (joiningInput.Length == 0)
                     Issue("Joining Date (DD-MM-YYYY)", "Enter a joining date for Offer.");
-                if (job.Length == 1 && selectedStage?.OfferConfiguration is { } offerPolicy
-                    && budgets.TryGetValue(job[0].Posting.PositionId, out var budget))
+                if (selectedStage?.OfferConfiguration is { } offerPolicy
+                    && budgets.TryGetValue(existing?.PositionId ?? job!.Posting.PositionId, out var budget))
                 {
                     var limit = EffectiveOfferBudgetCeiling(NormalizeOfferBudgetBasis(offerPolicy.BudgetBasis),
                         budget.BudgetAvailable, budget.BudgetAmount, budget.ApprovedPositions, budget.SalaryMax);
@@ -256,13 +286,19 @@ WHERE p.ClientId=@ClientId AND p.Id IN @Positions", new { ClientId = clientId, P
                     Issue(key, "This value is too long.");
 
             if (issues.Count != before) continue;
-            roles.Add(new(row.RowNumber, job[0], stage, new SaveRecruitmentCandidate
+            var profileEdit = new SaveRecruitmentCandidate
             {
                 ClientId = clientId, Email = email, FirstName = firstName, LastName = lastName, Phone = phone,
                 CurrentTitle = currentTitle, CurrentCompany = currentCompany, CurrentLocation = location,
                 TotalExperienceMonths = (int)(years * 12 + months), NoticePeriodDays = (int?)notice,
                 CurrentCtc = currentCtc * 100_000, ExpectedCtc = expectedCtc * 100_000, SourceType = BulkCandidateSource
-            }, resume, existing is not null && ats == existing.DisplayedScore ? existing.ImportedScore : ats,
+            };
+            if (existing is { ClientId: 0 } && (resume.Length > 0 || !UnchangedCandidateProfile(existing, profileEdit)))
+            {
+                Issue("Application Code", "Edit this shared profile and resume in the Talent Pool. You can update its application and offer here.");
+                continue;
+            }
+            roles.Add(new(row.RowNumber, job, stage, profileEdit, resume, existing is not null && ats == existing.DisplayedScore ? existing.ImportedScore : ats,
                 ctc, joining, employeeDetails, existing, saveOffer));
         }
         if (!confirm || issues.Count > 0) return new(0, 0, issues);
@@ -301,7 +337,7 @@ WHERE p.ClientId=@ClientId AND p.Id IN @Positions", new { ClientId = clientId, P
                 imported++;
                 positions.Add(application.PositionId);
                 if (row.Target is not null)
-                    await MoveBulkApplicationAsync(application.Id, row.Job.Pipeline, row.Target, user, pipelines, actions, candidateActions, hiringCases);
+                    await MoveBulkApplicationAsync(application.Id, row.Job?.Pipeline, row.Target, user, pipelines, actions, candidateActions, hiringCases);
                 if (row.SaveOfferDraft)
                 {
                     await SaveBulkOfferDraftAsync(application.Id, row, user);
@@ -334,6 +370,8 @@ WHERE p.ClientId=@ClientId AND p.Id IN @Positions", new { ClientId = clientId, P
             if (!pipelineId.HasValue) throw new InvalidOperationException(pipelineError);
         }
 
+        // A profile-only edit must not attach empty bulk metadata to a manually created application.
+        if (row.Existing is not null && !HasBulkDetailsChanges(row.Existing, row.AtsScore, row.EmployeeDetails)) return application;
         var payload = JsonSerializer.Serialize(new { row.AtsScore, row.EmployeeDetails }, new JsonSerializerOptions { DefaultIgnoreCondition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull });
         await using (var tx = await db.BeginTransactionAsync(cancellationToken))
         {
@@ -380,7 +418,7 @@ WHERE NormalizedEmail=@Email AND ProfileStatus<>'Archived' ORDER BY Id LIMIT 2",
             var created = await SaveCandidateAsync(candidateRequest, user);
             candidate = created.Row ?? throw new InvalidOperationException(created.Error);
         }
-        var posting = row.Job.Posting;
+        var posting = row.Job?.Posting ?? throw new InvalidOperationException("Select a job for new candidates.");
         var (application, error) = await CreateApplicationAsync(new SaveCandidateApplication
         {
             CandidateId = candidate.Id, PositionId = posting.PositionId, JobPostingId = posting.Id, SourceType = BulkCandidateSource
@@ -392,22 +430,26 @@ WHERE NormalizedEmail=@Email AND ProfileStatus<>'Archived' ORDER BY Id LIMIT 2",
         return application;
     }
 
+    internal static bool UnchangedCandidateProfile(BulkApplicationRow saved, SaveRecruitmentCandidate edit) =>
+        saved.FirstName.Trim() == edit.FirstName && saved.LastName.Trim() == edit.LastName && saved.Email.Trim() == edit.Email && saved.Phone.Trim() == edit.Phone
+        && saved.CurrentCompany.Trim() == edit.CurrentCompany && saved.CurrentTitle.Trim() == edit.CurrentTitle && saved.CurrentLocation.Trim() == edit.CurrentLocation
+        && saved.TotalExperienceMonths == edit.TotalExperienceMonths && saved.NoticePeriodDays == edit.NoticePeriodDays
+        && saved.CurrentCtc == edit.CurrentCtc && saved.ExpectedCtc == edit.ExpectedCtc;
+
     private async Task<RecruitmentCandidateApplication> UpdateBulkApplicationProfileAsync(MySqlConnection db, BulkCandidateRole row,
         BulkApplicationRow saved, AuthUser user)
     {
         var application = await ApplicationByIdAsync(db, saved.ApplicationId, user)
             ?? throw new InvalidOperationException("This application could not be found. Download the latest template.");
-        var posting = row.Job.Posting;
-        if (application.PositionId != posting.PositionId || application.CandidateId != saved.Id
-            || application.JobPostingId is > 0 && application.JobPostingId != posting.Id
+        if (application.ClientId != saved.ApplicationClientId || application.ClientId != row.Candidate.ClientId
+            || application.PositionId != saved.PositionId || application.CandidateId != saved.Id
+            || application.JobPostingId != saved.JobPostingId
             || !await RecruitmentPipelineStageAccess.AllowsApplicationAsync(db, application.Id, user))
             throw new InvalidOperationException("You can only update this candidate on their original job.");
 
         var edit = row.Candidate;
-        if (saved.FirstName == edit.FirstName && saved.LastName == edit.LastName && saved.Email == edit.Email && saved.Phone == edit.Phone
-            && saved.CurrentCompany == edit.CurrentCompany && saved.CurrentTitle == edit.CurrentTitle && saved.CurrentLocation == edit.CurrentLocation
-            && saved.TotalExperienceMonths == edit.TotalExperienceMonths && saved.NoticePeriodDays == edit.NoticePeriodDays
-            && saved.CurrentCtc == edit.CurrentCtc && saved.ExpectedCtc == edit.ExpectedCtc) return application;
+        if (UnchangedCandidateProfile(saved, edit)) return application;
+        if (saved.ClientId != application.ClientId) throw new InvalidOperationException("Edit shared profiles in the Talent Pool.");
         edit.Id = saved.Id;
         edit.SourceType = saved.SourceType;
         edit.SourceReferenceId = saved.SourceReferenceId;
@@ -453,12 +495,12 @@ ORDER BY (field.client_id=@ClientId) DESC,field.id DESC LIMIT 1", new { applicat
         if (result.Resume is null) throw new InvalidOperationException(result.Error);
     }
 
-    private static async Task MoveBulkApplicationAsync(long id, RecruitmentPipelineVersion selectedPipeline, RecruitmentPipelineStage target, AuthUser user,
+    private static async Task MoveBulkApplicationAsync(long id, RecruitmentPipelineVersion? selectedPipeline, RecruitmentPipelineStage target, AuthUser user,
         RecruitmentPipelineRepository pipelines, RecruitmentPipelineActionService actions, RecruitmentCandidateActionRepository candidateActions,
         RecruitmentCaseRepository hiringCases)
     {
         var current = await pipelines.ReadCurrentBulkStageAsync(id, user);
-        var version = selectedPipeline.Id == current.VersionId ? selectedPipeline : await pipelines.GetPipelineVersionAsync(current.VersionId, user);
+        var version = selectedPipeline?.Id == current.VersionId ? selectedPipeline : await pipelines.GetPipelineVersionAsync(current.VersionId, user);
         var actualTarget = version?.Stages.FirstOrDefault(stage => stage.CardScope == "Application" && stage.IsActive && stage.StageCode == target.StageCode);
         if (version is null || actualTarget is null) throw new InvalidOperationException("The requested stage is unavailable on the application's assigned pipeline.");
         var path = RecruitmentPipelineRepository.BulkCandidatePath(version, current.StageId, actualTarget.Id)
@@ -501,6 +543,8 @@ WHERE ApplicationId=@ApplicationId AND Status NOT IN ('Rejected','Withdrawn','Ex
         var (offer, error) = await SaveOfferAsync(new SaveRecruitmentOffer
         {
             Id = existing?.Id ?? 0, ApplicationId = applicationId, OfferedCtc = row.OfferedCtc!.Value, RenderOnDemand = true,
+            Currency = existing?.Currency ?? "INR", ExpiryDate = existing?.ExpiryDate, Remarks = existing?.Remarks ?? "",
+            ExpectedOfferTemplateId = existing?.OfferTemplateId,
             ProposedJoiningDate = row.Joining!.Value.ToDateTime(TimeOnly.MinValue)
         }, user, allowPastJoiningDate: true);
         if (offer is null) throw new InvalidOperationException(error);

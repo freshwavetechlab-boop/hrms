@@ -1,0 +1,25 @@
+.q-offer-document :is(h3, .q-offer-document-progress, .q-offer-document-hint) {
+  display: flex;
+  align-items: center;
+  gap: .6rem;
+}
+.q-offer-document p, .q-offer-document-field { overflow-wrap: anywhere; }
+.q-offer-document h3 > .module-artwork { flex: none; width: 28px; height: 25px; }
+.q-offer-document-progress { color: var(--q-accent); font-size: .8rem; }
+.q-offer-document-progress progress { min-width: 0; flex: 1; height: .65rem; accent-color: var(--q-accent); }
+.q-offer-document-hint {
+  flex-wrap: wrap;
+  background: #fff5e2;
+  border: 1px solid #f1d6a4;
+  color: #713f11;
+  padding: 10px 12px;
+  border-radius: 12px;
+  font-size: .83rem;
+}
+.q-offer-document-hint > span:first-child { flex: 1 1 210px; }
+.q-offer-document-field { display: grid; gap: .3rem; min-width: 0; }
+.q-offer-document-field label { color: var(--q-ink); font-weight: 650; }
+.q-offer-document-field input { width: 100%; min-width: 0; scroll-margin-block: 5rem; }
+.q-offer-document-field small { color: var(--q-muted); }
+.q-offer-document-field .is-missing, .q-offer-document-field label span { color: #87500d; }
+.q-offer-document-field .is-invalid { color: #b32326; }

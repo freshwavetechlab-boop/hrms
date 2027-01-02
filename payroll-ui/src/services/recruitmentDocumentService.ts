@@ -2,7 +2,7 @@ import type { Component, WorkLocation } from '../types/payroll'
 import { rosterEditValues } from '../utils/recruitmentRosterOperations'
 import { apiRequest, deleteJson, getJsonResult, postEmpty, postJson, putJson, readError, type ApiOptions } from './apiClient'
 
-export type DocumentInput = { key: string; label: string; type: 'text' | 'date' | 'money' | 'number' | 'percent'; required: boolean; sourceHeaders: string[]; defaultValue: string; blankText: string }
+export type DocumentInput = { key: string; label: string; type: 'text' | 'date' | 'money' | 'number' | 'percent'; required: boolean; sourceHeaders: string[]; defaultValue: string; blankText: string; emptyValues?: string[] }
 export type DocumentImportPreset = { name: string; headerRow: number; defaults: Record<string, string> }
 export type DocumentTemplate = { id: number; templateName: string; clientId: number; fields: DocumentInput[]; importPresets: DocumentImportPreset[] }
 export type RosterImportSettings = { clientId: number; templateId: number; workLocationId?: number | null; sourceGroup: string; sheetName: string; headerRow: number; mapping: Record<string, number>; defaults: Record<string, string>; sourceRows: number[]; previewToken: string }

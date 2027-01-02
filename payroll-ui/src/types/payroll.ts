@@ -168,6 +168,7 @@ export type RecruitmentInterviewFeedbackCompetencyScore = { id: number; intervie
 export type SaveRecruitmentInterviewFeedbackCompetencyScore = { interviewStageCompetencyId: number; score: number; comments: string }
 export type RecruitmentInterviewFeedback = { id: number; interviewId: number; panelUserId: number; panelUserName: string; overallScore: number; recommendation: string; competencyScoresJson: string; weightedScore: number; scoreSource: string; comments: string; submittedAt: string; competencyScores: RecruitmentInterviewFeedbackCompetencyScore[] }
 export type RecruitmentOffer = {
+  documentIssues?: string[]
   documentUploadUrl?: string | null
   offerMailState?: string; offerMailMessage?: string; lastSentOfferDocumentPublicId?: string | null;
   finalOfferMailState?: string; finalOfferMailMessage?: string; lastSentFinalOfferDocumentPublicId?: string | null;

@@ -42,6 +42,7 @@ import RecruitmentQFilterLabel, { RecruitmentQMenuIcon, recruitmentQFilterOption
 import RecruitmentQJobSelect from './RecruitmentQJobSelect'
 import { PipelineSla } from './RecruitmentQPipelineSla'
 import { RecruitmentQOffer, RecruitmentQOfferCard, RecruitmentQOfferRelease } from './RecruitmentQOffer'
+import RecruitmentOfferDeleteAction from '../RecruitmentOfferDeleteAction'
 import RecruitmentQProgressWater from './RecruitmentQProgressWater'
 import './RecruitmentQPeople.css'
 
@@ -1077,6 +1078,11 @@ export default function RecruitmentQPeople({ clientId, clientName, testMeetings,
           const native = item.nativeOffer
           const canReviewSend = native && permissions.canIssueOffers && canSend(native)
           return <RecruitmentQOfferCard key={item.id} row={item}
+            deleteAction={<RecruitmentOfferDeleteAction target={item} name={item.candidateName} reference={item.offerNumber}
+              disabled={working} onBusyChange={setBusy} onDeleted={async () => {
+                setProfile(current => current && ({ ...current, detail: { ...current.detail, offers: current.detail.offers.filter(o => o.id !== item.sourceId) } }))
+                changed()
+              }} />}
             editAction={native && permissions.canManageOffers && native.status === 'Draft' ? { label: 'Edit draft', run: () => void editOffer(native) } : undefined}
             deliveryAction={canReviewSend ? { label: 'Review & send', run: () => setRelease(native) } : undefined}>
             {native && <NativeOfferPreview row={native} />}

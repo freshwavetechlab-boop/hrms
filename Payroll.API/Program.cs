@@ -2485,6 +2485,25 @@ app.MapDelete("/api/recruitment/offers/{id:long}", async (RecruitmentTalentRepos
         context.Connection.RemoteIpAddress?.ToString() ?? "", context.Request.Headers.UserAgent.ToString());
     return ok ? Results.NoContent() : Results.BadRequest(new { error });
 });
+app.MapGet("/api/recruitment/quick/offers/document-fields", (RecruitmentTalentRepository repository, int clientId, long applicationId, long offerId, long? templateId, HttpContext context) =>
+    ReadOfferFieldsAsync(repository, clientId, applicationId, offerId, templateId, context));
+app.MapGet("/api/recruitment/quick/offers/document-workbook", (RecruitmentTalentRepository repository, int clientId, HttpContext context) =>
+    ReadOfferFieldsAsync(repository, clientId, null, null, null, context));
+
+static async Task<IResult> ReadOfferFieldsAsync(RecruitmentTalentRepository repository, int clientId, long? applicationId, long? offerId, long? templateId, HttpContext context)
+{
+    context.Response.Headers.CacheControl = "private, no-store";
+    if (applicationId is <= 0 || offerId is < 0 || templateId is <= 0) return Results.BadRequest(new { error = "Invalid document selection." });
+    try
+    {
+        var rows = await repository.GetDraftFieldsAsync(CurrentUser(context), clientId, applicationId, offerId, templateId);
+        if (applicationId is null) return Results.Ok(rows);
+        return rows.Count == 1 ? Results.Ok(rows[0]) : Results.NotFound(new { error = "This draft or application is no longer available." });
+    }
+    catch (UnauthorizedAccessException) { return Results.StatusCode(403); }
+    catch (InvalidOperationException error) { return Results.BadRequest(new { error = error.Message }); }
+}
+
 app.MapGet("/api/recruitment/quick/offers/{id:long}/preview-pdf", async (RecruitmentTalentRepository repository, long id, int clientId, long templateId, HttpContext context) =>
 {
     context.Response.Headers.CacheControl = "private, no-store";
