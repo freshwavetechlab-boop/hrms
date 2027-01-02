@@ -39,6 +39,12 @@ public sealed partial class InternalInterviewRepository
                  AND NOT EXISTS(SELECT 1 FROM recruitment_internal_interview_events r WHERE r.InterviewId=s.InterviewId AND r.EventKey=CONCAT('review:',a.Id))
                  AND NOT EXISTS(SELECT 1 FROM recruitment_internal_interview_events f WHERE f.InterviewId=s.InterviewId AND f.EventKey LIKE CONCAT('review:',a.Id,':failed:%')
                    AND f.Id>COALESCE((SELECT MAX(t.Id) FROM recruitment_internal_interview_events t WHERE t.InterviewId=s.InterviewId AND t.Kind='ai-retry'),0)))
+                OR EXISTS (SELECT 1 FROM recruitment_internal_interview_events g
+                    WHERE g.InterviewId=s.InterviewId AND g.Kind='ai-recheck' AND g.Source='panel'
+                    AND NOT EXISTS(SELECT 1 FROM recruitment_internal_interview_events r WHERE r.InterviewId=s.InterviewId AND r.EventKey=SUBSTRING(g.EventKey,9))
+                    AND NOT EXISTS(SELECT 1 FROM recruitment_internal_interview_events f WHERE f.InterviewId=s.InterviewId
+                        AND f.EventKey LIKE CONCAT(SUBSTRING(g.EventKey,9),':failed:%')
+                        AND f.Id>COALESCE((SELECT MAX(t.Id) FROM recruitment_internal_interview_events t WHERE t.InterviewId=s.InterviewId AND t.Kind='ai-retry'),0)))
                 OR (NOT EXISTS(SELECT 1 FROM recruitment_internal_interview_events r WHERE r.InterviewId=s.InterviewId AND r.EventKey='review:summary')
                     AND NOT EXISTS(SELECT 1 FROM recruitment_internal_interview_events f WHERE f.InterviewId=s.InterviewId AND f.EventKey LIKE 'review:summary:failed:%'
                         AND f.Id>COALESCE((SELECT MAX(t.Id) FROM recruitment_internal_interview_events t WHERE t.InterviewId=s.InterviewId AND t.Kind='ai-retry'),0)))))
@@ -46,14 +52,37 @@ public sealed partial class InternalInterviewRepository
             """, new { LiveOnly = liveOnly, Now, Grace = AnswerGraceSeconds, VoiceGrace = VoiceReviewSeconds, Reading = ReadingAllowance })).ToList();
     }
 
-    public async Task RetryAiAsync(long id, AuthUser user)
+    public async Task RetryAiAsync(long id, AuthUser user, bool recheck = false)
     {
         var access = await AccessAsync(id, user);
         Require(access.Session.TranscriptionConsent, "AI assistance requires transcription consent.", 403);
         await using var db = Db(); await db.OpenAsync(); await using var tx = await db.BeginTransactionAsync();
         var session = await LockedAsync(db, tx, id);
+        Require(session.TranscriptionConsent && session.RetainUntilUtc > Now && session.MediaState != "Purged",
+            "Interview evidence is unavailable.", 410);
         var last = await db.ExecuteScalarAsync<DateTime?>("SELECT MAX(CreatedAtUtc) FROM recruitment_internal_interview_events WHERE InterviewId=@Id AND Kind='ai-retry'", new { Id = id }, tx);
         Require(last is null || last < Now.AddMinutes(-1), "Wait one minute before requesting another AI retry.", 429);
+        if (recheck)
+        {
+            Require(session.Status == "Completed" && session.Configuration.Mode is "AI" or "Hybrid" &&
+                session.Questions.All(q => q.ClientId == access.Context.ClientId && q.PositionId == access.Context.PositionId),
+                "Only completed interviews with this job's saved questions can be reviewed again.", 409);
+            var events = (await db.QueryAsync<InternalInterviewEvent>("""
+                SELECT * FROM recruitment_internal_interview_events WHERE InterviewId=@id
+                AND Kind IN ('question','answer','ai-review','ai-recheck') ORDER BY Id
+                """, new { id }, tx)).ToList();
+            var eligible = InterviewScoring.Calculate(session, events).Items.Where(item => item.CanRecheck).ToList();
+            Require(eligible.Count > 0, "No previously reviewed answers are eligible for rechecking. Refresh the scorecard.", 409);
+            foreach (var mark in eligible)
+            {
+                var answer = events.Single(e => e.Kind == "answer" && e.Actor == "candidate" && e.QuestionEventId == mark.QuestionEventId);
+                // One durable request per answer. The result uses the same key minus 'request:'.
+                var key = $"request:review:{answer.Id}:grade";
+                if (events.All(e => e.EventKey != key))
+                    await AppendAsync(db, tx, id, key, "ai-recheck", access.Actor, "panel",
+                        "Requested a second evaluation of an ungraded answer.", mark.QuestionEventId);
+            }
+        }
         await AppendAsync(db, tx, id, Guid.NewGuid().ToString(), "ai-retry", access.Actor, "panel", "Retry requested; previously saved answers and drafts remain unchanged.");
         await tx.CommitAsync();
     }
@@ -73,7 +102,7 @@ public sealed partial class InternalInterviewRepository
             var events = (await db.QueryAsync<InternalInterviewEvent>("""
                 SELECT * FROM recruitment_internal_interview_events WHERE InterviewId=@Id
                 AND Kind IN ('question','answer','session-ai','ai-retry','ai-error','questions-finished','introduction',
-                    'voice-parsing','answer-timeout','ai-review','ai-summary') ORDER BY Id LIMIT 10000
+                    'voice-parsing','answer-timeout','ai-review','ai-summary','ai-recheck') ORDER BY Id LIMIT 10000
                 """, new { Id = id })).ToList();
             retry = events.LastOrDefault(e => e.Kind == "ai-retry")?.Id ?? 0;
             var latest = events.LastOrDefault(e => e.Kind == "question");
@@ -131,6 +160,27 @@ public sealed partial class InternalInterviewRepository
                     && !events.Any(r => r.EventKey.StartsWith($"review:{e.Id}:failed:", StringComparison.Ordinal) && r.Id > retry));
                 if (answer is null)
                 {
+                    var request = events.FirstOrDefault(e => e.Kind == "ai-recheck" && e.Source == "panel"
+                        && e.EventKey.StartsWith("request:", StringComparison.Ordinal)
+                        && !events.Any(r => r.EventKey == e.EventKey[8..]
+                            || r.Id > retry && r.EventKey.StartsWith(e.EventKey[8..] + ":failed:", StringComparison.Ordinal)));
+                    if (request != null)
+                    {
+                        workKey = request.EventKey[8..];
+                        workQuestion = request.QuestionEventId;
+                        var turn = events.SingleOrDefault(e => e.Id == workQuestion && e.Kind == "question" && e.QuestionEventId == null);
+                        var original = events.FirstOrDefault(e => e.Kind == "answer" && e.Actor == "candidate" &&
+                            e.QuestionEventId == workQuestion && workKey == $"review:{e.Id}:grade");
+                        var saved = session.Questions.FirstOrDefault(q => turn?.Source == "bank:" + q.Id && q.Question == turn.Text);
+                        Require(turn != null && original != null && saved != null &&
+                            InterviewScoring.Calculate(session, events).Items.Any(item => item.QuestionEventId == workQuestion && item.CanRecheck),
+                            "The saved question or answer cannot be rechecked.", 409);
+                        var second = await ai.ReviewAnswerAsync(turn!, original!, saved!.EvaluationCriteria, ct);
+                        Require(InterviewScoring.Level(second.FirstOrDefault()?.RubricBand) != null,
+                            "FrevoPilot could not verify a grade against the saved criteria. The original feedback is still available for panel review.", 422);
+                        await SaveAiEventAsync(db, session, workKey, "ai-review", Json(second), workQuestion, ct);
+                        return;
+                    }
                     workKey = "review:summary";
                     if (events.Any(e => e.EventKey == workKey || e.EventKey.StartsWith(workKey + ":failed:", StringComparison.Ordinal) && e.Id > retry)) return;
                     // A separate durable pass: summary errors do not erase individual drafts,

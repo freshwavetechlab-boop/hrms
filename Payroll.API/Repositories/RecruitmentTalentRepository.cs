@@ -142,7 +142,7 @@ WHERE applicationRow.CandidateId=@CandidateId AND (panel.PanelUserId=@UserId OR 
 WHERE c.Id=@Id AND (@ClientId IS NULL OR c.ClientId=@ClientId OR EXISTS (SELECT 1 FROM recruitment_candidate_applications ca WHERE ca.CandidateId=c.Id AND ca.ClientId=@ClientId AND ca.ApplicationType='Application'))", new { Id = id, ClientId = user.ClientId, ScopeClientId = user.ClientId });
         if (candidate is null) return null;
         if (!await RecruitmentPipelineStageAccess.AllowsCandidateAsync(db, id, user)) return null;
-        var applications = (await ApplicationsAsync(db, user, candidateId: id)).ToList();
+        var applications = (await ApplicationsAsync(db, user, candidateId: id, includeProfileAssessment: true)).ToList();
         if (IsPanelScoped(user))
             applications = (await db.QueryAsync<long>(@"SELECT DISTINCT interviewRow.ApplicationId FROM recruitment_interviews interviewRow
 LEFT JOIN recruitment_interview_panel_members panel ON panel.InterviewId=interviewRow.Id
@@ -4028,7 +4028,7 @@ THEN EXISTS(SELECT 1 FROM recruitment_application_pipeline_instances pi
 ELSE a.CurrentStage IN ('Shortlisted','Interview') AND NOT EXISTS(SELECT 1 FROM recruitment_interviews scheduled
  WHERE scheduled.ApplicationId=a.Id AND scheduled.Status IN ('Scheduled','Rescheduled','Completed')) END";
 
-    private static async Task<IEnumerable<RecruitmentCandidateApplication>> ApplicationsAsync(MySqlConnection db, AuthUser user, long? positionId = null, long? candidateId = null, string stage = "", long? applicationId = null, int? clientId = null, long[]? pageIds = null, CancellationToken cancellationToken = default, bool includePipelineStage = false)
+    private static async Task<IEnumerable<RecruitmentCandidateApplication>> ApplicationsAsync(MySqlConnection db, AuthUser user, long? positionId = null, long? candidateId = null, string stage = "", long? applicationId = null, int? clientId = null, long[]? pageIds = null, CancellationToken cancellationToken = default, bool includePipelineStage = false, bool includeProfileAssessment = false)
     {
         var pageProjection = pageIds is not null && CanReadApplicationPayTerms(user) ? "c.CurrentCtc,c.ExpectedCtc,c.NoticePeriodDays," : "";
         const string quickMetadata = "CASE WHEN quick.SourceType='Quick Recruitment' AND JSON_VALID(quick.SourceParsedJson) THEN quick.SourceParsedJson ELSE '{}' END";
@@ -4040,7 +4040,8 @@ ELSE a.CurrentStage IN ('Shortlisted','Interview') AND NOT EXISTS(SELECT 1 FROM 
  WHERE resume.Id=a.ResumeId AND resume.CandidateId=a.CandidateId) ResumeAttachmentPublicId,";
         if (includePipelineStage) pageProjection += "currentFlow.PipelineVersionId,currentFlowStage.PipelineStageId CurrentPipelineStageId,";
         pageProjection += BulkScoreSql + " ImportedAtsScore," + BulkInterviewSkippedSql + " InterviewSkipped,";
-        if (pageIds is not null)
+        var showProfile = pageIds is not null || includeProfileAssessment;
+        if (showProfile)
             pageProjection += $"(reviewed.Id IS NOT NULL) HasProfileDraft,{ProfileScoreSql} ProfileAtsScore,";
         var rows = await db.QueryAsync<RecruitmentCandidateApplication>(new CommandDefinition(@"SELECT a.*," + pageProjection + @"c.CandidateCode,TRIM(CONCAT(COALESCE(c.FirstName,''),' ',COALESCE(c.LastName,''))) CandidateName,c.Email CandidateEmail,c.Phone CandidatePhone,p.PositionCode,p.PositionTitle,p.JobLocation,p.ExperienceRange RequiredExperienceRange,COALESCE(applicationFacts.TotalExperienceMonths,c.TotalExperienceMonths) CandidateExperienceMonths,cl.Name ClientName,COALESCE(u.DisplayName,u.Email,'') RecruiterName," + DocumentScore + @" AtsScore,COALESCE(s.ShortlistThreshold,60) AtsShortlistThreshold,COALESCE(s.ScoreStatus,'Not Scored') ScoreStatus,(s.OverrideScore IS NOT NULL) AtsOverridden,COALESCE(posting.AutoRunAts,FALSE) AutoRunAts,(c.ClientId=@GlobalClientId) IsInGlobalTalentPool,EXISTS(SELECT 1 FROM recruitment_candidate_resumes availableResume JOIN entity_attachments availableAttachment ON availableAttachment.public_id=CAST(availableResume.AttachmentPublicId AS CHAR(36)) AND availableAttachment.is_deleted=FALSE WHERE availableResume.Id=a.ResumeId AND availableResume.CandidateId=a.CandidateId) ResumeAvailable,
 (SELECT job.Status FROM recruitment_ats_scoring_jobs job WHERE job.ApplicationId=a.Id ORDER BY job.Id DESC LIMIT 1) AtsJobStatus,
@@ -4049,7 +4050,7 @@ ELSE a.CurrentStage IN ('Shortlisted','Interview') AND NOT EXISTS(SELECT 1 FROM 
 " + InterviewReadySql + @" IsInterviewReady,
 EXISTS(SELECT 1 FROM recruitment_application_pipeline_instances flow JOIN recruitment_application_stage_instances stage ON stage.Id=flow.CurrentStageInstanceId JOIN recruitment_pipeline_stages definition ON definition.Id=stage.PipelineStageId AND definition.StageType='Interview' WHERE flow.ApplicationId=a.Id AND NOT EXISTS(SELECT 1 FROM recruitment_interview_stage_configurations config WHERE config.PipelineStageId=definition.Id)) InterviewSettingsMissing
 FROM recruitment_candidate_applications a JOIN recruitment_candidates c ON c.Id=a.CandidateId JOIN recruitment_open_positions p ON p.Id=a.PositionId LEFT JOIN clients cl ON cl.Id=a.ClientId LEFT JOIN authusers u ON u.Id=a.RecruiterUserId LEFT JOIN recruitment_candidate_resumes applicationResume ON applicationResume.Id=a.ResumeId AND applicationResume.CandidateId=c.Id LEFT JOIN recruitment_resume_parse_facts applicationFacts ON applicationFacts.ResumeId=applicationResume.Id LEFT JOIN recruitment_application_scores s ON s.ApplicationId=a.Id AND s.IsCurrent=TRUE AND (a.ResumeId IS NULL OR s.ResumeId=a.ResumeId) LEFT JOIN recruitment_job_postings posting ON posting.Id=a.JobPostingId
-" + BulkProfileJoin + (pageIds is null ? "" : ProfileReviewJoin + " LEFT JOIN recruitment_requisitions quick ON quick.Id=p.RequisitionId AND quick.ClientId=a.ClientId") + @"
+" + BulkProfileJoin + (showProfile ? ProfileReviewJoin : "") + (pageIds is null ? "" : " LEFT JOIN recruitment_requisitions quick ON quick.Id=p.RequisitionId AND quick.ClientId=a.ClientId") + @"
 " + (includePipelineStage ? @" LEFT JOIN recruitment_application_pipeline_instances currentFlow ON currentFlow.ApplicationId=a.Id
  LEFT JOIN recruitment_application_stage_instances currentFlowStage ON currentFlowStage.Id=currentFlow.CurrentStageInstanceId" : "") + @"
 WHERE a.ApplicationType='Application' AND (@ApplicationId IS NULL OR a.Id=@ApplicationId)" + (pageIds is null ? "" : " AND a.Id IN @PageIds") + @"

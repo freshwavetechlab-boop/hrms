@@ -22,7 +22,7 @@ public sealed class InterviewScoringTests
             Question = "Where do you record the lead?", Options = ["CRM", "ERP", "Chat", "Email"], CorrectOptionIndex = 0
         } }, Web)
     };
-    private static List<InternalInterviewEvent> Events(string band = "partial", string selected = "CRM")
+    private static List<InternalInterviewEvent> Events(string? band = "partial", string selected = "CRM")
     {
         var q = new InternalInterviewEvent { InterviewId = 11, Id = 1, Kind = "question", Actor = "ai-assistant",
             Source = "bank:21", Text = Open().Question };
@@ -39,6 +39,130 @@ public sealed class InterviewScoringTests
             new() { InterviewId = 11, Id = 6, Kind = "answer", Actor = "candidate", QuestionEventId = 5, Text = selected },
             new() { InterviewId = 11, Id = 7, Kind = "ai-review", EventKey = "review:2", QuestionEventId = 1,
                 Source = "frevopilot", Actor = "ai-assistant", Text = JsonSerializer.Serialize(review, Web) }];
+    }
+
+    private static InternalInterviewEvent Recheck(string band = "partial")
+    {
+        var item = Events(band)[^1];
+        item.Id = 9;
+        item.EventKey = "review:2:grade";
+        return item;
+    }
+
+    [Fact]
+    public void Recheck_fills_only_the_missing_grade_without_counting_the_answer_twice()
+    {
+        var events = Events(null);
+        var room = Room("AI");
+        var original = events[^1].Text;
+        var missing = InterviewScoring.Calculate(room, events);
+        Assert.Null(missing.Total);
+        Assert.Equal("missingGrade", missing.Items[0].Reason);
+        Assert.True(missing.Items[0].CanRecheck);
+        events.Add(new() { InterviewId = 11, Id = 8, Kind = "ai-recheck", EventKey = "request:review:2:grade",
+            Actor = "panel:7", Source = "panel", QuestionEventId = 1 });
+        Assert.Null(InterviewScoring.Calculate(room, events).Total);
+        events.Add(Recheck());
+        var marked = InterviewScoring.Calculate(room, events.AsEnumerable().Reverse());
+        Assert.Equal(70m, marked.Total);
+        Assert.Collection(marked.Items, open =>
+        {
+            Assert.Equal("partial", open.Result);
+            Assert.Equal(2, open.Points);
+            Assert.False(open.CanRecheck);
+        }, choice => Assert.Equal(4, choice.Points));
+        Assert.Equal(original, events.Single(e => e.EventKey == "review:2").Text);
+    }
+
+    [Theory]
+    [InlineData("complete", 100)]
+    [InlineData("contradicted", 40)]
+    public void Recheck_cannot_replace_a_verified_grade_even_when_zero(string band, int total)
+    {
+        var events = Events(band);
+        events.Add(Recheck());
+        var marks = InterviewScoring.Calculate(Room(), events);
+        Assert.Equal((decimal)total, marks.Total);
+        Assert.Equal(band, marks.Items[0].Result);
+        Assert.False(marks.Items[0].CanRecheck);
+    }
+
+    [Fact]
+    public void Recheck_cannot_bypass_a_mislinked_or_out_of_order_original_review()
+    {
+        var room = Room();
+        foreach (var invalidate in new Action<InternalInterviewEvent>[] {
+            e => e.QuestionEventId = 3, e => e.Id = 1
+        })
+        {
+            var events = Events(null);
+            invalidate(events[^1]);
+            Assert.False(InterviewScoring.Calculate(room, events).Items[0].CanRecheck);
+            events.Add(Recheck());
+            var marks = InterviewScoring.Calculate(room, events);
+            Assert.Null(marks.Items[0].Points);
+            Assert.Null(marks.Total);
+        }
+    }
+
+    [Fact]
+    public void Recheck_requires_original_feedback_and_verified_evidence_for_the_same_answer()
+    {
+        var events = Events(null);
+        var room = Room();
+        events.RemoveAt(events.Count - 1);
+        events.Add(Recheck());
+        var pending = InterviewScoring.Calculate(room, events);
+        Assert.Null(pending.Total);
+        Assert.Equal("pending", pending.Items[0].Result);
+        Assert.False(pending.Items[0].CanRecheck);
+        foreach (var invalidate in new Action<InternalInterviewEvent>[] {
+            e => e.Id = 6, e => e.InterviewId = 12, e => e.QuestionEventId = 3, e => e.Actor = "panel:5",
+            e => e.Source = "panel", e => e.EventKey = "review:4:grade", e => e.Text = "broken",
+            e => e.Text = e.Text.Replace("ask for the budget", "invented answer"),
+            e => e.Text = e.Text.Replace("\"budget\"", "\"invented criterion\"")
+        })
+        {
+            events = Events(null);
+            var grade = Recheck();
+            invalidate(grade);
+            events.Add(grade);
+            var marks = InterviewScoring.Calculate(room, events);
+            Assert.Null(marks.Items[0].Points);
+            Assert.Null(marks.Total);
+        }
+    }
+
+    [Theory]
+    [InlineData("nothing")]
+    [InlineData("N/A")]
+    [InlineData("")]
+    public void Placeholder_criteria_are_never_scored_or_rechecked(string placeholder)
+    {
+        var room = Room();
+        var bank = room.Questions;
+        bank[0].EvaluationCriteria = placeholder;
+        room.QuestionsJson = JsonSerializer.Serialize(bank, Web);
+        var marks = InterviewScoring.Calculate(room, Events(null));
+        Assert.Null(marks.Total);
+        Assert.Equal("missingCriteria", marks.Items[0].Reason);
+        Assert.False(marks.Items[0].CanRecheck);
+    }
+
+    [Fact]
+    public void An_evidenced_off_topic_response_scores_zero_but_a_missing_answer_does_not()
+    {
+        var events = Events();
+        events[1].Text = "I would rather not answer this question.";
+        events[^1].Text = JsonSerializer.Serialize(new[] { new InterviewDraftObservation(1, 2, "needsHumanReview",
+            "The candidate declined to answer.", events[1].Text, "budget", RubricBand: "offTopic") }, Web);
+        var marks = InterviewScoring.Calculate(Room(), events);
+        Assert.Equal(40m, marks.Total);
+        Assert.Equal("offTopic", marks.Items[0].Result);
+        Assert.Equal(0, marks.Items[0].Points);
+        Assert.False(marks.Items[0].CanRecheck);
+        events.RemoveAt(1);
+        Assert.Null(InterviewScoring.Calculate(Room(), events).Total);
     }
 
     [Theory]

@@ -18,6 +18,7 @@ export type InterviewScorecard = {
   panel: { total: number | null; submitted: number; required: number; method: string; awaitingOwn: boolean }
   marks?: { total: number | null; planned: number; items: {
     questionEventId: number; skill: string; weight: number; result: string; points: number | null
+    reason?: string | null; canRecheck?: boolean
   }[] }
   gap?: number | null
   agreement?: { pairs: number; meanAbsoluteGap: number | null; meanSignedGap: number | null } | null

@@ -41,8 +41,10 @@ export function interviewAiErrors(events: InternalInterviewEvent[]) {
 }
 
 type AnswerObservation = Omit<InterviewSummaryEvidence, 'answeredAtUtc'> & {
-  kind: string; note: string; criterionQuote?: string; verificationQuestion?: string
+  kind: string; note: string; criterionQuote?: string; verificationQuestion?: string; rubricBand?: string
 }
+const gradedBands = new Set(['offTopic', 'contradicted', 'limited', 'partial', 'substantial', 'complete'])
+const hasGrade = (first?: AnswerObservation) => !!first?.criterionQuote && gradedBands.has(first.rubricBand ?? '')
 const allowedObservations = new Set(['answerSummary', 'skillEvidence', 'needsHumanReview', 'inconsistency'])
 const needsVerification = (kind: string) => kind === 'needsHumanReview' || kind === 'inconsistency'
 export type ReviewState = 'unanswered' | 'timedOut' | 'pending' | 'failed' | 'manual' | 'ready' | 'clarify' | 'live' | 'correct' | 'incorrect'
@@ -120,8 +122,17 @@ export function buildInterviewReport(view: InternalInterviewView, events: Intern
     const key = 'review:' + answer?.id
     const review = reviews.get(key)
     const choice = choiceResult(question, reference, answer, review)
-    const observations = !choice && review && review.source !== 'answer-key' && answer
+    let observations = !choice && review && review.source !== 'answer-key' && answer
       ? answerObservations(review, answer, reference?.evaluationCriteria) : []
+    // A second pass can supply missing evidence. Retain the original note if
+    // the new review cannot be tied to this answer and its frozen criterion.
+    const recheck = reviews.get(key + ':grade')
+    if (!choice && !question.questionEventId && answer && reference && review && !hasGrade(observations[0])
+      && review.source === 'frevopilot' && review.actor === 'ai-assistant' && review.questionEventId === question.id
+      && review.id > answer.id && recheck?.source === 'frevopilot' && recheck.actor === 'ai-assistant' && recheck.id > review.id) {
+      const updated = answerObservations(recheck, answer, reference.evaluationCriteria)
+      if (hasGrade(updated[0])) observations = updated
+    }
     const needsPanel = observations.some(item => needsVerification(item.kind))
     const state = !answer ? timedOut.has(question.id) ? 'timedOut' : 'unanswered'
       : choice ? choice.selected == null ? 'manual' : choice.selected === choice.correct ? 'correct' : 'incorrect'

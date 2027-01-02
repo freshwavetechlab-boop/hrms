@@ -39,6 +39,22 @@ const answer = { ...event(17, 'answer', 'submitted', 'I retry twice.'), intervie
 const note = { kind: 'needsHumanReview', note: 'Clarify timeouts.', questionEventId: 12, answerEventId: 17, evidenceQuote: 'retry twice' }
 const review = { ...event(19, 'ai-review', 'review:17', JSON.stringify([note])), interviewId: 71, questionEventId: 12 }
 
+test('a grade recheck replaces only ungraded feedback grounded in the same answer and saved criteria', () => {
+  const original = { ...review, source: 'frevopilot', actor: 'ai-assistant' }
+  const improved = { ...note, note: 'Retries covered, no timeout given.', criterionQuote: 'timeouts', rubricBand: 'partial' }
+  const graded = { ...original, id: 25, eventKey: 'review:17:grade', text: JSON.stringify([improved]) }
+  const report = (replacement, first = original) => buildInterviewReport(session, [question, answer, first, replacement])
+  assert.deepEqual(report(graded).rows[0].observations, [improved])
+  for (const change of [{ id: 18 }, { interviewId: 72 }, { actor: 'candidate' }, { source: 'panel' },
+    { questionEventId: 20 }, { eventKey: 'review:17:grade:failed:1' },
+    ...[{ criterionQuote: 'absent' }, { evidenceQuote: 'timeout' }, { rubricBand: 'invalid' },
+      { answerEventId: 22 }].map(item => ({ text: JSON.stringify([{ ...improved, ...item }]) }))]) {
+    assert.deepEqual(report({ ...graded, ...change }).rows[0].observations, [note])
+  }
+  const prior = { ...improved, note: 'Existing grade.', rubricBand: 'limited' }
+  assert.deepEqual(report(graded, { ...original, text: JSON.stringify([prior]) }).rows[0].observations, [prior])
+})
+
 test('only asked questions are shown, with the frozen rubric, exact submission and matching AI feedback', () => {
   const followUp = { ...question, id: 18, source: 'ai-bank-followup', text: 'How many attempts?', questionEventId: 12 }
   const report = buildInterviewReport(session, [followUp, answer, question, review])

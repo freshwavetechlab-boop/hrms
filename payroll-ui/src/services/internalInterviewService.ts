@@ -68,7 +68,7 @@ export class InterviewSessionClient {
   extend(revision: number, minutes: number) { return this.request<InternalInterviewView>('/extend', { revision, minutes }) }
   resetSchedule(revision: number) { return this.request<InternalInterviewView>('/schedule-reset', { revision }) }
   join() { return this.request<InterviewMediaGrant>('/join', {}) }
-  retryAi() { return this.request<{ message: string }>('/ai-retry', {}) }
+  retryAi(recheck = false) { return this.request<{ message: string }>(recheck ? '/ai-retry?recheck=true' : '/ai-retry', {}) }
   recordings() { return this.request<InterviewRecording[]>('/recordings') }
   async recordingSource(recordingId: string) {
     if (this.token !== undefined) throw new Error('Recording replay requires a panel/HR login.')

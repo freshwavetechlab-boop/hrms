@@ -51,7 +51,7 @@ function sessionTrust(coveragePercent: number | undefined, focus: number,
     ...rule, deduction: rule.count == null ? null : Math.min(rule.cap, rule.count * rule.points + (rule.extra ?? 0)),
   }))
   const deductions = rules.reduce((sum, rule) => sum + (rule.deduction ?? 0), 0)
-  return { rules, score: coveragePercent == null ? null : Math.max(0, coveragePercent - deductions) }
+  return { rules, deductions, score: coveragePercent == null ? null : Math.max(0, coveragePercent - deductions) }
 }
 
 // The panel sees timings and labels only. Keep raw focus and visibility events

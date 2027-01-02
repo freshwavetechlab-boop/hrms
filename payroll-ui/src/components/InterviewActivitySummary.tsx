@@ -34,6 +34,7 @@ function TrustTitle({ activity, report = false }: { activity: Activity; report?:
     <div>
       <Title>Session trust</Title>
       <span>Device coverage {coverage ? coverage.percent + '%' : 'unconfirmed'}</span>
+      {trust.score == null && trust.deductions > 0 && <span> · Recorded deductions −{trust.deductions} pts</span>}
     </div>
     <div className="iv-trust-score">
       {trust.score != null && !observed && <span>Partial · no framing</span>}
@@ -61,6 +62,7 @@ function TrustBreakdown({ activity }: { activity: Activity }) {
     <span>Start with device coverage. Subtract the points shown, down to zero. A switch counts once until the tab or window regains focus.</span>
     <span>{observed ? 'Framing requires three consecutive readings. Off-centre alerts require at least six seconds. Extra time starts at detection.'
       : 'No framing reports. Only device coverage and tab or window switches are included.'}</span>
+    {observed && <span>Face checks can miss small faces or count a photo on a screen. They cannot identify phones or confirm another person was present.</span>}
   </div>
 }
 

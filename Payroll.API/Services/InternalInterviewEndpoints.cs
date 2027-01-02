@@ -161,8 +161,8 @@ public static class InternalInterviewEndpoints
             Results.Ok(await repository.AddEventAsync(await repository.AccessAsync(id, User(context)), request)));
         admin.MapPost("/{id:long}/join", async (long id, InternalInterviewRepository repository, InternalInterviewTransport transport, HttpContext context) =>
             Results.Ok(await transport.JoinAsync(await repository.AccessAsync(id, User(context)), context.RequestAborted, context.Request.Headers.Origin)));
-        admin.MapPost("/{id:long}/ai-retry", async (long id, InternalInterviewRepository repository, HttpContext context) =>
-        { await repository.RetryAiAsync(id, User(context)); return Results.Ok(new { message = "AI retry requested. Saved evidence and hiring result are unchanged." }); });
+        admin.MapPost("/{id:long}/ai-retry", async (long id, bool? recheck, InternalInterviewRepository repository, HttpContext context) =>
+        { await repository.RetryAiAsync(id, User(context), recheck == true); return Results.Ok(new { message = "AI retry requested. Saved evidence and hiring result are unchanged." }); });
         admin.MapGet("/{id:long}/recordings", async (long id, InternalInterviewRepository repository, HttpContext context) =>
             Results.Ok((await repository.RecordingsAsync(await repository.AccessAsync(id, User(context)))).Select(r => new { r.Id, r.InterviewId, r.AnswerEventId, r.ClipIndex, r.Status, r.ContentType, r.SizeBytes, r.StartedAtUtc, r.EndedAtUtc })));
         admin.MapPost("/{id:long}/recordings/{recordingId}/playback-ticket", async (long id, string recordingId,

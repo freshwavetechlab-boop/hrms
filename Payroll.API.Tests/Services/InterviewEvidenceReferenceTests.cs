@@ -157,6 +157,7 @@ public sealed class InterviewEvidenceReferenceTests
             """);
         var review = await new InternalInterviewAiService(model).ReviewAnswerAsync(Question(), Answer(), Criteria, default);
         Assert.Null(Assert.Single(review).RubricBand);
+        Assert.Equal(1, model.Calls);
         Assert.Null(Score(review).Total);
         var followup = Question();
         followup.QuestionEventId = 1;
@@ -165,6 +166,97 @@ public sealed class InterviewEvidenceReferenceTests
             """);
         var extra = await new InternalInterviewAiService(graded).ReviewAnswerAsync(followup, Answer(), Criteria, default);
         Assert.Null(Assert.Single(extra).RubricBand);
+        Assert.Equal(1, graded.Calls);
+    }
+
+    [Fact]
+    public async Task Omitted_band_gets_one_fresh_semantic_comparison_of_original_sources()
+    {
+        var question = Question(); var answer = Answer();
+        question.Text = "How did you protect access to each account?";
+        answer.Text = "Maine dusre customer ka invoice kholne ki koshish ki aur 403 mila.";
+        const string rubric = "Verify tenant isolation and document the negative test.";
+        var model = new Model("""
+            {"observations":[{"kind":"skillEvidence","note":"Prior draft.","answerRef":"A1"}]}
+            """, """
+            {"rubricBand":"substantial","observations":[{"kind":"skillEvidence","note":"The denied cross-account request tests isolation, but no record of the test is mentioned.","answerRef":"A1","criterionRef":"C1"}]}
+            """);
+        var item = Assert.Single(await new InternalInterviewAiService(model).ReviewAnswerAsync(question, answer, rubric, default));
+        Assert.Equal(2, model.Calls);
+        Assert.Equal("substantial", item.RubricBand);
+        Assert.Equal(answer.Text, item.EvidenceQuote);
+        Assert.Equal(rubric, item.CriterionQuote);
+        Assert.Equal(question.Text, model.Prompt.GetProperty("question").GetProperty("Text").GetString());
+        Assert.Contains("equivalent approaches", model.Prompt.GetProperty("task").GetString());
+        Assert.DoesNotContain("Prior draft", model.Prompt.ToString());
+    }
+
+    [Theory]
+    [InlineData("""{"rubricBand":"complete","observations":[{"kind":"skillEvidence","note":"Invalid.","answerRef":"A99","criterionRef":"C1"}]}""")]
+    [InlineData("""{"observations":[]}""")]
+    [InlineData("""{"rubricBand":null,"observations":[{"kind":"needsHumanReview","note":"Uncertain.","answerRef":"A1"}]}""")]
+    [InlineData("invalid JSON")]
+    public async Task Unsuccessful_optional_recheck_keeps_valid_feedback_without_fabricating_a_mark(string response)
+    {
+        var model = new Model("""
+            {"observations":[{"kind":"skillEvidence","note":"A filter was used.","answerRef":"A2","criterionRef":"C1"}]}
+            """, response);
+        var item = Assert.Single(await new InternalInterviewAiService(model).ReviewAnswerAsync(Question(), Answer(), Criteria, default));
+        Assert.Equal(2, model.Calls);
+        Assert.Equal("A filter was used.", item.Note);
+        Assert.Null(item.RubricBand);
+    }
+
+    [Theory]
+    [InlineData("rubric_band", " Partial ", "partial")]
+    [InlineData("rubricBand", "OFF_TOPIC", "offTopic")]
+    public async Task First_observation_can_carry_a_single_grounded_whole_answer_band(string field, string classification, string expected)
+    {
+        var answer = Answer();
+        if (expected == "offTopic") answer.Text = "मैं इस प्रश्न का उत्तर नहीं देना चाहता।";
+        var fields = new Dictionary<string, object> {
+            [field] = classification, ["kind"] = "needsHumanReview",
+            ["note"] = expected == "offTopic" ? "Declines to discuss the query." : "The filtering approach needs more detail.",
+            ["answerRef"] = "A1", ["criterionRef"] = "C1"
+        };
+        var model = new Model(JsonSerializer.Serialize(new { observations = new[] { fields } }));
+        var item = Assert.Single(await new InternalInterviewAiService(model).ReviewAnswerAsync(Question(), answer, Criteria, default));
+        Assert.Equal(1, model.Calls);
+        Assert.Equal(expected, item.RubricBand);
+        Assert.Contains(item.EvidenceQuote, answer.Text);
+        Assert.Contains(item.CriterionQuote!, Criteria);
+    }
+
+    [Fact]
+    public async Task Conflicting_rubric_fields_cannot_produce_a_mark()
+    {
+        var model = new Model("""
+            {"rubricBand":"complete","observations":[{"rubric_band":"limited","kind":"skillEvidence","note":"A filter was used.","answerRef":"A2","criterionRef":"C1"}]}
+            """);
+        await Assert.ThrowsAsync<InternalInterviewException>(() => new InternalInterviewAiService(model)
+            .ReviewAnswerAsync(Question(), Answer(), Criteria, default));
+    }
+
+    [Theory]
+    [InlineData("  Nothing. ")]
+    [InlineData("N/A")]
+    [InlineData("T.B.D.")]
+    [InlineData("कुछ नहीं")]
+    [InlineData("--")]
+    [InlineData("")]
+    public async Task Placeholder_criteria_allow_feedback_but_do_not_authorize_scoring(string criteria)
+    {
+        Assert.False(InternalInterviewAiService.HasUsableCriteria(criteria));
+        Assert.True(InternalInterviewAiService.HasUsableCriteria("Demonstrate that nothing was lost after recovery."));
+        var model = new Model("""
+            {"rubricBand":"complete","observations":[{"kind":"answerSummary","note":"A filter was used.","answerRef":"A2"}]}
+            """);
+        var item = Assert.Single(await new InternalInterviewAiService(model).ReviewAnswerAsync(Question(), Answer(), criteria, default));
+        Assert.Equal(1, model.Calls);
+        Assert.Empty(model.Prompt.GetProperty("criteria").EnumerateObject());
+        Assert.Null(item.RubricBand);
+        Assert.Null(item.CriterionQuote);
+        Assert.Equal("A filter was used.", item.Note);
     }
 
     [Theory]

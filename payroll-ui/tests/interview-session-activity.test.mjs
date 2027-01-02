@@ -57,6 +57,15 @@ test('session trust replays a camera interruption and all three observed framing
   assert.equal(result.trust.score, 78)
 })
 
+test('a connection gap keeps observed deductions available without guessing the overall score', () => {
+  const result = review(event(3, 'frame-check-on', 11000), event(4, 'frame-multiple', 12000),
+    event(5, 'frame-single', 13000), event(6, 'question-window', 15000), event(7, 'focus', 16000),
+    event(8, 'connection-lost', 17000), event(9, 'reconnected', 18000))
+  assert.equal(result.trust.deductions, 10)
+  assert.equal(result.coverage, null)
+  assert.equal(result.trust.score, null)
+})
+
 test('a sustained off-centre report ticks live, ignores duplicates and stops accruing at handoff', () => {
   const rows = [accepted, start, event(3, 'frame-check-on', 11000),
     event(4, 'frame-offset', 12000), event(5, 'frame-offset', 18000)]

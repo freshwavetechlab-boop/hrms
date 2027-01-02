@@ -1,6 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 import vm from 'node:vm'
 import ts from 'typescript'
 
@@ -23,7 +24,8 @@ function fixture() {
   })
   vm.runInContext(js, ctx)
   return {
-    events, states, workers, timers, changes: ctx.exports.framingChanges(), reading: ctx.exports.frameReading, merge: ctx.exports.mergeFrameFaces,
+    events, states, workers, timers, changes: ctx.exports.framingChanges(), reading: ctx.exports.frameReading,
+    merge: ctx.exports.mergeFrameFaces, crops: ctx.exports.frameCrops,
     start(camera = () => ({ width: 640, height: 360 })) {
       return ctx.exports.startFrameCheck(camera, kind => events.push(kind), state => states.push(state), () => {
         const worker = {
@@ -81,6 +83,31 @@ test('only sustained off-centre observations produce a position report, at any r
   assert.equal(reading(400, 300, [face(200, 240)]), 'offset')
   const readings = [1, 'offset', 'offset', 1, 'offset', 'offset', 'offset', 'offset', 'offset', 1, 1]
   assert.deepEqual(readings.map((n, i) => changes(n, i * 2000)).filter(Boolean), ['frame-offset', 'frame-centered'])
+})
+
+test('a bounded set of overlapping tiles covers landscape, portrait, wide and square previews', () => {
+  const { crops } = fixture()
+  assert.equal(crops(100, 60).length, 0)
+  for (const [width, height] of [[640, 360], [360, 640], [480, 480], [641, 481], [1440, 480]]) {
+    const tiles = crops(width, height)
+    assert.ok(tiles.length <= 6)
+    const { side } = tiles[0]
+    for (const [key, length] of [['x', width], ['y', height]]) {
+      const starts = [...new Set(tiles.map(tile => tile[key]))]
+      assert.equal(starts[0], 0)
+      assert.equal(starts.at(-1) + side, length)
+      for (let i = 1; i < starts.length; i++) assert.ok(starts[i] - starts[i - 1] < side)
+    }
+  }
+})
+
+test('an incomplete detection on a tile edge or invalid geometry cannot create a second face', () => {
+  const { merge } = fixture()
+  const faces = [{ originX: 250, originY: 150, width: 100, height: 100 }]
+  for (const [originX, originY] of [[-20, 60], [80, 115], [110, 70], [70, -25], [50, NaN]]) {
+    merge(faces, [{ boundingBox: { originX, originY, width: 40, height: 40 } }], 0, 0, 128)
+  }
+  assert.equal(faces.length, 1)
 })
 
 test('overlapping crops merge repeats of one face while preserving a smaller second face', () => {
@@ -166,4 +193,68 @@ test('failed or stalled workers report unavailability, never a missing face', as
     stop()
     assert.deepEqual(f.events, ['frame-unavailable'])
   }
+})
+
+test('the bundled detector finds a small second portrait without double-counting the first', {
+  skip: !process.env.FREVO_PLAYWRIGHT_MODULE, timeout: 45000,
+}, async t => {
+  const { chromium } = await import(pathToFileURL(process.env.FREVO_PLAYWRIGHT_MODULE).href)
+  const { build } = await import('vite')
+  // Compile the actual worker in memory. Serve only this bundle and the local
+  // FrevoPilot artwork to a blank browser, with no live camera or network.
+  const { output } = await build({
+    configFile: false, publicDir: false, logLevel: 'error', root: fileURLToPath(new URL('../', import.meta.url)),
+    build: { write: false, rollupOptions: { input: fileURLToPath(new URL('../src/services/interviewFrame.worker.ts', import.meta.url)),
+      output: { entryFileNames: 'worker.js' } } },
+  })
+  const browser = await chromium.launch({ headless: true, executablePath: process.env.FREVO_CHROMIUM_PATH })
+  t.after(() => browser.close())
+  const page = await browser.newPage()
+  const origin = 'https://framing.test/'
+  await page.route('**/*', route => {
+    const url = route.request().url()
+    if (url === origin) return route.fulfill({ contentType: 'text/html', body: '<body></body>' })
+    if (url === origin + 'face.webp') return route.fulfill({
+      contentType: 'image/webp', body: readFileSync(new URL('../public/assets/frevopilot-face.webp', import.meta.url)),
+    })
+    const entry = output.find(item => origin + item.fileName === url)
+    if (!entry) return route.abort()
+    const contentType = url.endsWith('.js') ? 'text/javascript' : url.endsWith('.wasm') ? 'application/wasm' : 'application/octet-stream'
+    return route.fulfill({ contentType, body: entry.type === 'chunk' ? entry.code : Buffer.from(entry.source) })
+  })
+  await page.goto(origin)
+  const readings = await page.evaluate(async () => {
+    const worker = new Worker('/worker.js', { type: 'module' })
+    const next = () => new Promise((resolve, reject) => {
+      worker.onmessage = event => resolve(event.data)
+      worker.onerror = event => reject(new Error(event.message))
+    })
+    if (await next() !== 'ready') throw new Error('Framing worker failed to load')
+    const image = new Image()
+    image.src = '/face.webp'
+    await image.decode()
+    const canvas = document.createElement('canvas')
+    const ctx = canvas.getContext('2d')
+    const results = []
+    for (const [width, height, size] of [[640, 360, 50], [320, 180, 25], [202, 360, 28], [400, 400, 55]]) {
+      canvas.width = width
+      canvas.height = height
+      const main = Math.min(width, height) < 320 ? 72 : 130
+      const readings = []
+      for (const x of [null, 0, 0.15, 0.29, 0.71, 0.85]) {
+        ctx.fillStyle = '#8194a2'
+        ctx.fillRect(0, 0, width, height)
+        if (x !== null) ctx.drawImage(image, 0, 0, 362, 362, (width - main) / 2, (height - main) / 2, main, main)
+        if (x) ctx.drawImage(image, 0, 362, 362, 362, x * width - size / 2, height * 0.42 - size / 2, size, size)
+        const data = await createImageBitmap(canvas)
+        const message = next()
+        worker.postMessage(data, [data])
+        readings.push(await message)
+      }
+      results.push(readings)
+    }
+    worker.terminate()
+    return results
+  })
+  for (const result of readings) assert.deepEqual(result, [0, 1, 2, 2, 2, 2])
 })

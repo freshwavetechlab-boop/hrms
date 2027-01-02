@@ -15,6 +15,8 @@ import InterviewAnswerPlayback from './InterviewAnswerPlayback'
 import './InterviewEvidenceReview.css'
 
 type ReviewProps = {
+  scorecardState?: { card?: InterviewScorecard; loading: boolean; error: string; refresh: () => void }
+  onRetryRequested?: () => void
   preferRecording?: boolean
   context?: InternalInterviewContext | null
   client: InterviewSessionClient
@@ -29,7 +31,7 @@ type ReviewProps = {
 type Report = NonNullable<ReturnType<typeof buildInterviewReport>>
 type Tab = 'answers' | 'summary' | 'scores' | 'panel' | 'replay' | 'transcript' | 'activity'
 const labels: Record<string, string> = {
-  interviewSummary: 'Interview summary', answerSummary: 'Answer summary', skillEvidence: 'Skill evidence',
+  interviewSummary: 'Interview summary', answerSummary: 'Answer summary', skillEvidence: 'Answer analysis',
   needsHumanReview: 'Check with the panel', inconsistency: 'Clarification needed', crossAnswerInconsistency: 'Compare these answers',
 }
 const status: Record<ReviewState, string> = {
@@ -70,15 +72,22 @@ function ChoiceDetail({ row }: { row: InterviewReportRow }) {
   </section>
 }
 
-type AnswerProps = { row: InterviewReportRow; go: (id: number) => void; audio?: ReactNode }
+type Marks = InterviewScorecard['marks']
+type Mark = NonNullable<Marks>['items'][number]
+type AnswerProps = { row: InterviewReportRow; go: (id: number) => void; audio?: ReactNode; mark?: Mark }
 
-function AnswerDetail({ row, go, audio }: AnswerProps) {
+function AnswerDetail({ row, go, audio, mark }: AnswerProps) {
   return <article className="ire-detail" aria-label={'Question ' + row.number}>
     <div className="ire-detail-meta">
       <b>Q{row.number} · {questionLabel(row)}</b>
       <span className={'ire-state ' + row.state}>{status[row.state]}</span>
     </div>
     <h2>{row.question.text}</h2>
+    {mark && <div className="ire-verdict">
+      <b>{mark.points == null ? 'Ungraded' : mark.points + ' / 4 · ' + gradeNames[mark.result]}</b>
+      <span>Weight {mark.weight}</span>
+      {mark.points == null && <span>{markExplanation(mark)}</span>}
+    </div>}
     {row.choice ? <ChoiceDetail row={row}/> : <OpenAnswerDetail row={row} go={go} audio={audio}/>}
   </article>
 }
@@ -113,8 +122,9 @@ function OpenAnswerDetail({ row, go, audio }: AnswerProps) {
   </>
 }
 
-function Questions({ rows, selectedId, go, audioClient }: {
+function Questions({ rows, selectedId, go, audioClient, marks }: {
   rows: InterviewReportRow[]; selectedId?: number; go: (id: number) => void; audioClient?: InterviewSessionClient
+  marks?: Marks
 }) {
   const [filter, setFilter] = useState('all')
   const visible = rows.filter(row => {
@@ -182,7 +192,8 @@ function Questions({ rows, selectedId, go, audioClient }: {
         {visible.map(row => <option key={row.question.id} value={row.question.id}>Q{row.number} · {row.question.text}</option>)}
       </select>}
     </nav>
-    {current ? <AnswerDetail key={current.question.id} row={current} go={id => { setFilter('all'); go(id) }} audio={audio}/>
+    {current ? <AnswerDetail key={current.question.id} row={current} go={id => { setFilter('all'); go(id) }} audio={audio}
+      mark={marks?.items.find(item => item.questionEventId === current.question.id)}/>
       : <p className="ire-empty">No questions match this filter.</p>}
   </div>
 }
@@ -209,11 +220,19 @@ function Highlights({ report, completed, go }: { report: Report; completed: bool
 }
 
 function OpenHighlights({ report, completed, go }: { report: Report; completed: boolean; go: (id: number) => void }) {
+  const open = report.rows.filter(row => !row.choice && row.answer)
+  const reviewed = open.filter(row => row.observations.length > 0)
+  const flagged = reviewed.filter(row => row.state === 'clarify')
   return <>
-    <h2>FrevoPilot highlights</h2>
-    <p>Review these draft observations against the original answers. The panel makes the final assessment.</p>
-    {!report.highlights.length && <p className="ire-empty">{!completed ? 'Highlights are available after the interview.'
-      : !report.rows.some(row => !row.choice && row.answer) ? 'No submitted open-ended answers to summarize.'
+    <div className="ire-digest-heading">
+      <WorkspaceIcon icon="pilot"/>
+      <div><h2>FrevoPilot summary</h2>
+        <p>{reviewed.length} of {open.length} submitted open answers have feedback.
+          {flagged.length > 0 && ' Check ' + flagged.map(row => 'Q' + row.number).join(', ') + ' with the panel.'}</p>
+      </div>
+    </div>
+    {!report.highlights.length && !reviewed.length && <p className="ire-empty">{!completed ? 'Highlights are available after the interview.'
+      : !open.length ? 'No submitted open-ended answers to summarize.'
       : report.summaryFailed ? 'FrevoPilot summary failed. You can still review individual answers.'
       : report.summaryReceived ? 'No supported combined observation was returned.' : 'FrevoPilot summary pending. Individual answers are available now.'}</p>}
     {report.highlights.map((item, i) => <div className="ire-card ire-observation" key={i}>
@@ -223,38 +242,86 @@ function OpenHighlights({ report, completed, go }: { report: Report; completed: 
         <span>“{ref.evidenceQuote}”</span><RightOutlined/>
       </button>)}
     </div>)}
+    {!!reviewed.length && <section className="ire-digest" aria-label="Answer highlights">
+      <h3>Answer highlights</h3>
+      <p>Open a question to compare the original answer with its saved criteria. Feedback can be available before grading.</p>
+      {reviewed.map(row => {
+        const note = row.observations.find(item => ['needsHumanReview', 'inconsistency'].includes(item.kind)) ?? row.observations[0]
+        return <button type="button" key={row.question.id} onClick={() => go(row.question.id)}>
+          <b>Q{row.number}</b>
+          <span><strong>{row.question.text}</strong>
+            <span>{note.note}</span>
+            <small>“{note.evidenceQuote}”</small>
+          </span>
+          <RightOutlined/>
+        </button>
+      })}
+    </section>}
   </>
 }
 
 const gradeNames: Record<string, string> = {
   correct: 'Correct', incorrect: 'Incorrect', unanswered: 'No answer', manual: 'Needs review', pending: 'Awaiting review',
-  contradicted: 'Contradicted', limited: 'Limited', partial: 'Partial', substantial: 'Substantial', complete: 'Complete',
+  offTopic: 'Off topic', contradicted: 'Contradicted', limited: 'Limited', partial: 'Partial', substantial: 'Substantial', complete: 'Complete',
+}
+function markExplanation(item: Mark) {
+  switch (item.reason ?? item.result) {
+    case 'missingCriteria': return 'No usable criteria were saved. Review manually and update the bank for future rounds.'
+    case 'unverified': return 'Feedback could not be verified against both the answer and saved criteria.'
+    case 'missingGrade': return 'FrevoPilot returned feedback without a supported grade.'
+    case 'unanswered': return 'No submitted answer.'
+    case 'pending': return 'No review saved yet. Check processing issues below.'
+    default: return 'Review the saved answer and question manually.'
+  }
 }
 const signed = (n: number) => (n > 0 ? '+' : '') + n
 
-function ScoreComparison({ client, events, report, go, onFeedback, feedbackLoading, feedbackError }: ReviewProps & {
+function ScoreComparison({ client, events, report, go, onFeedback, feedbackLoading, feedbackError, scorecardState, onRetryRequested }: ReviewProps & {
   report: Report; go: (id: number) => void
 }) {
-  const [card, setCard] = useState<InterviewScorecard>()
-  const [error, setError] = useState('')
+  const [localCard, setCard] = useState<InterviewScorecard>()
+  const [localError, setError] = useState('')
+  const [request, setRequest] = useState('')
   const [revision, reload] = useState(0)
+  const shared = !!scorecardState
+  const card = scorecardState ? scorecardState.card : localCard
+  const error = scorecardState ? scorecardState.error : localError
   const reviews = events.filter(e => e.kind === 'ai-review').length
   useEffect(() => {
+    if (shared) return
     let active = true
     void client.scorecard().then(data => {
       if (data.interviewId !== client.id || !data.panel) throw new Error('Scorecard unavailable.')
       if (active) { setCard(data); setError('') }
     }).catch(() => { if (active) { setCard(undefined); setError('Unable to load scores. Refresh to try again.') } })
     return () => { active = false }
-  }, [client, revision, reviews])
-  const { panel, marks, gap, agreement } = card ?? {}
-  const count = marks?.items.filter(q => q.points != null).length ?? 0
+  }, [client, revision, reviews, shared])
+  const { panel, gap, agreement } = card ?? {}
+  const marks = panel?.awaitingOwn ? undefined : card?.marks
+  const graded = marks?.items.filter(q => q.points != null) ?? []
+  const count = graded.length
+  const eligible = marks?.items.filter(q => q.canRecheck && q.points == null) ?? []
+  const earned = graded.reduce((sum, q) => sum + (q.points ?? 0) * q.weight / 4, 0)
+  const assessed = graded.reduce((sum, q) => sum + q.weight, 0)
   const totalWeight = marks?.items.reduce((sum, q) => sum + q.weight, 0) ?? 0
+  const refresh = () => {
+    if (scorecardState) scorecardState.refresh()
+    else { setCard(undefined); setError(''); reload(n => n + 1) }
+  }
+  const recheck = async () => {
+    setRequest('busy')
+    try {
+      await client.retryAi(true)
+      setRequest('queued')
+      if (onRetryRequested) onRetryRequested()
+      else refresh()
+    } catch (err) { setRequest(err instanceof Error ? err.message : 'Could not request re-evaluation.') }
+  }
   return <section className="ire-section ire-scoring">
     <div className="ire-panel-actions">
       <h2>AI and panel scores</h2>
-      <button type="button" aria-label="Refresh scores" disabled={!card && !error}
-        onClick={() => { setCard(undefined); setError(''); reload(n => n + 1) }}><ReloadOutlined/></button>
+      <button type="button" aria-label="Refresh scores" disabled={scorecardState?.loading || (!card && !error)}
+        onClick={refresh}><ReloadOutlined/></button>
       {onFeedback && panel?.awaitingOwn && <button type="button" className="ire-primary" disabled={feedbackLoading} onClick={onFeedback}>
         {feedbackLoading ? 'Opening…' : 'Give feedback'}
       </button>}
@@ -264,20 +331,34 @@ function ScoreComparison({ client, events, report, go, onFeedback, feedbackLoadi
     {panel?.awaitingOwn && <p className="ire-card">Submit your own feedback first to compare it with FrevoPilot.</p>}
     {panel && marks && <>
       <div className="ire-score-summary">
-        <div><span>FrevoPilot</span><strong>{marks.total == null ? 'Incomplete' : marks.total + ' / 100'}</strong>
-          <small>{count} of {marks.planned} main questions scored</small></div>
+        <div><span>FrevoPilot</span><strong>{marks.total == null ? count + ' of ' + marks.planned + ' graded' : marks.total + ' / 100'}</strong>
+          <small>{marks.total == null && count ? earned + ' of ' + assessed + ' weighted points on graded answers'
+            : count + ' of ' + marks.planned + ' main questions scored'}</small>
+          {!!marks.planned && <progress aria-label="Grading coverage" value={count} max={marks.planned}/>}</div>
         <div><span>{panel.method === 'Own' ? 'Your feedback' : 'Panel · ' + panel.method}</span>
           <strong>{panel.total == null ? panel.required ? 'Pending' : 'Unavailable' : panel.total + ' / 100'}</strong>
           <small>{panel.required ? panel.submitted + ' of ' + panel.required + ' submitted' : 'No feedback in your scope'}</small></div>
         <div><span>AI minus human</span><strong>{gap == null ? '—' : signed(gap) + ' pts'}</strong>
           <small>{gap == null ? 'Both scores required' : gap === 0 ? 'Scores match' : gap > 0 ? 'AI scored higher' : 'AI scored lower'}</small></div>
       </div>
-      {marks.total == null && <p>Every planned main question needs a graded answer. Missing evidence stays unscored.</p>}
+      {marks.total == null && <div className="ire-card ire-recheck">
+        <h3><WorkspaceIcon icon="pilot"/>What still needs review</h3>
+        <p>All planned main questions need grades for a round score. Unverified answers are left unscored.</p>
+        {marks.planned > marks.items.length && <p>{marks.planned - marks.items.length} planned questions have no matching question record.</p>}
+        {!!eligible.length && <div className="ire-panel-actions">
+          <button type="button" className="ire-primary" disabled={request === 'busy' || request === 'queued' || scorecardState?.loading}
+            onClick={() => void recheck()}>Re-evaluate unscored answers</button>
+          <span role="status">{request === 'busy' ? 'Requesting review…' : request === 'queued'
+            ? 'Requested. Check the grades and any processing issues below.'
+            : request || 'Check ' + eligible.length + (eligible.length === 1 ? ' open answer' : ' open answers') + ' against the original criteria. Existing marks stay unchanged.'}</span>
+        </div>}
+      </div>}
       <div className="ire-score-rows">
         {marks.items.map(item => {
           const row = report.rows.find(r => r.question.id === item.questionEventId)
           return <button type="button" key={item.questionEventId} disabled={!row} onClick={() => go(item.questionEventId)}>
-            <span><b>{row ? 'Q' + row.number + ' · ' : ''}{item.skill}</b><small>{row?.question.text}</small></span>
+            <span><b>{row ? 'Q' + row.number + ' · ' : ''}{item.skill}</b><small>{row?.question.text}</small>
+              {item.points == null && <small className="ire-reason">{markExplanation(item)}</small>}</span>
             <span>Weight {item.weight}{marks.items.length === marks.planned && totalWeight > 0 && <small>{Math.round(item.weight * 1000 / totalWeight) / 10}% of total</small>}</span>
             <span>{item.points != null && <b>{item.points} / 4</b>}<small>{gradeNames[item.result]}</small></span>
             <RightOutlined/>
@@ -286,7 +367,7 @@ function ScoreComparison({ client, events, report, go, onFeedback, feedbackLoadi
       </div>
       <details className="ire-card">
         <summary>How the weighted score works</summary>
-        <p>Open answers use the saved job criteria and a quote from the answer. The scale runs from 0 for an explicit contradiction through 1 limited, 2 partial, 3 substantial and 4 complete. MCQs earn 4 or 0 against the saved key.</p>
+        <p>FrevoPilot compares meaning and cites both the submitted answer and the saved criteria. A clearly off-topic or contradictory answer earns 0. Limited evidence earns 1, partial 2, substantial 3 and complete 4. MCQs earn 4 or 0 against the saved key.</p>
         <p>Multiply each mark by its weight, divide the sum by the total weight and multiply by 25. Follow-ups and human discussion are available for review without extra marks.</p>
       </details>
       {agreement && <article className="ire-card">
@@ -342,13 +423,13 @@ function PanelReview({ view, feedbackLoading, feedbackError, onFeedback }: Revie
   </section>
 }
 
-function ReviewErrors({ report, client, completed }: { report: Report; client: InterviewSessionClient; completed: boolean }) {
+function ReviewErrors({ report, client, completed, onRetryRequested }: { report: Report; client: InterviewSessionClient; completed: boolean; onRetryRequested?: () => void }) {
   const [retrying, setRetrying] = useState(false)
   const [message, setMessage] = useState('')
   const { active, recovered } = report.errors
   const retry = async () => {
     setRetrying(true)
-    try { await client.retryAi(); setMessage('Retry requested. This report updates automatically.') }
+    try { await client.retryAi(); onRetryRequested?.(); setMessage('Retry requested. This report updates automatically.') }
     catch (error) { setMessage(error instanceof Error ? error.message : 'AI retry failed.') }
     finally { setRetrying(false) }
   }
@@ -407,6 +488,7 @@ export default function InterviewEvidenceReview(props: ReviewProps) {
       </div>}
     </div>
     {report && active === 'answers' && <Questions key={view.interviewId} rows={report.rows} selectedId={selected} go={go}
+      marks={props.scorecardState?.card?.panel.awaitingOwn ? undefined : props.scorecardState?.card?.marks}
       audioClient={replay ? client : undefined}/>}
     {report && active === 'summary' && <Highlights report={report} completed={completed} go={go}/>}
     {report && active === 'scores' && completed && view.transcriptionConsent && view.configuration.mode !== 'Human' &&
@@ -426,6 +508,7 @@ export default function InterviewEvidenceReview(props: ReviewProps) {
       })}
     </section>}
     {active === 'replay' && replay && <InterviewRecordingReview client={client} view={view} events={events} onError={onError}/>}
-    {report && <ReviewErrors key={report.errors.active.map(event => event.id).join(',')} report={report} client={client} completed={completed}/>}
+    {report && <ReviewErrors key={report.errors.active.map(event => event.id).join(',')} report={report} client={client} completed={completed}
+      onRetryRequested={props.onRetryRequested}/>}
   </section>
 }

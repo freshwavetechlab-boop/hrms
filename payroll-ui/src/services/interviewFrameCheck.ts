@@ -15,12 +15,30 @@ export function frameReading(width: number, height: number, detections: {
   return Math.abs(x - 0.5) > 0.25 || Math.abs(y - 0.5) > 0.25 ? 'offset' : 1
 }
 
-// Overlapping square views can find a smaller face beside the main subject.
+// BlazeFace resizes every input to a fixed resolution. Zoom in on the full
+// preview with at most six overlapping squares, including in portrait mode.
+export function frameCrops(width: number, height: number) {
+  const short = Math.min(width, height), long = Math.max(width, height)
+  if (short < 128) return []
+  const side = Math.min(short, Math.ceil(Math.max(short * 0.66, long * 0.4)))
+  const steps = (length: number) => {
+    if (length === side) return [0]
+    const count = Math.min(side === short ? 6 : 3, Math.ceil((length - side) / (side * 0.8)) + 1)
+    return Array.from({ length: count }, (_, index) => Math.round(index * (length - side) / (count - 1)))
+  }
+  return steps(width).flatMap(x => steps(height).map(y => ({ x, y, side })))
+}
+
 // Match the same face across crops in full-frame coordinates before counting.
 export type FaceBox = { originX: number; originY: number; width: number; height: number }
-export function mergeFrameFaces(faces: FaceBox[], detections: { boundingBox?: FaceBox }[], x: number, y: number) {
+export function mergeFrameFaces(faces: FaceBox[], detections: { boundingBox?: FaceBox }[], x: number, y: number, side?: number) {
   for (const { boundingBox: box } of detections) {
-    if (!box || box.width <= 0 || box.height <= 0 || faces.length >= 2) continue
+    if (faces.length >= 2) break
+    if (!box || ![box.originX, box.originY, box.width, box.height].every(Number.isFinite) || box.width <= 0 || box.height <= 0) continue
+    // Ignore partial faces cut by a crop boundary. A neighbouring crop or
+    // the original full-frame pass can still supply a complete detection.
+    if (side && (box.originX < -box.width * 0.15 || box.originY < -box.height * 0.15 ||
+      box.originX + box.width * 0.85 > side || box.originY + box.height * 0.85 > side)) continue
     const originX = x + box.originX, originY = y + box.originY
     const matches = faces.some(face =>
       Math.abs(originX + box.width / 2 - face.originX - face.width / 2) < Math.max(box.width, face.width) * 0.6 &&

@@ -144,9 +144,13 @@ public sealed partial class RecruitmentTalentRepository
             JOIN recruitment_internal_interview_events q ON q.Id=ans.QuestionEventId AND q.InterviewId=i.Id AND q.Kind='question'
             LEFT JOIN recruitment_internal_interview_events r ON r.InterviewId=i.Id AND r.EventKey=CONCAT('review:',ans.Id)
                 AND r.Kind='ai-review' AND r.Actor='ai-assistant' AND r.QuestionEventId=q.Id
+            LEFT JOIN recruitment_internal_interview_events regraded ON regraded.InterviewId=i.Id
+                AND regraded.EventKey=CONCAT('review:',ans.Id,':grade') AND regraded.Id>r.Id
+                AND regraded.Kind='ai-review' AND regraded.Actor='ai-assistant' AND regraded.Source='frevopilot'
+                AND r.Source='frevopilot' AND regraded.QuestionEventId=q.Id AND q.QuestionEventId IS NULL
             LEFT JOIN recruitment_internal_interview_events f ON r.Id IS NULL AND f.InterviewId=i.Id
                 AND f.Kind='ai-error' AND f.EventKey LIKE CONCAT('review:',ans.Id,':failed:%')
-            LEFT JOIN JSON_TABLE(IF(JSON_VALID(r.Text),r.Text,'[]'),'$[*]' COLUMNS(
+            LEFT JOIN JSON_TABLE(IF(JSON_VALID(COALESCE(regraded.Text,r.Text)),COALESCE(regraded.Text,r.Text),'[]'),'$[*]' COLUMNS(
                 QuestionId BIGINT PATH '$.questionEventId', AnswerId BIGINT PATH '$.answerEventId',
                 Category VARCHAR(32) PATH '$.kind', Criterion VARCHAR(240) PATH '$.criterionQuote',
                 Excerpt VARCHAR(600) PATH '$.evidenceQuote')) n

@@ -249,6 +249,35 @@ public sealed class InternalInterviewRepositoryTests
             Assert.DoesNotContain(await repository.EventsAsync(await repository.AccessAsync(9, null, aiLink)), e => e.Kind is "ai-review" or "ai-summary");
             Assert.Equal("Pending", await db.ExecuteScalarAsync<string>("SELECT Result FROM recruitment_interviews WHERE Id=9"));
 
+            // Explicit recheck can repair an old review after summary completion, without
+            // touching the original draft or treating the follow-up as a second scored turn.
+            var recheckAccess = await repository.AccessAsync(9, panel);
+            var beforeRecheck = await repository.EventsAsync(recheckAccess);
+            var mainAnswer = Assert.Single(beforeRecheck, e => e.Kind == "answer" && e.QuestionEventId == first.Id);
+            var reviewKey = $"review:{mainAnswer.Id}";
+            var originalDraft = Assert.Single(beforeRecheck, e => e.EventKey == reviewKey);
+            Assert.True(Assert.Single(InterviewScoring.Calculate(recheckAccess.Session, beforeRecheck).Items).CanRecheck);
+            var recheckRepository = new InternalInterviewRepository(config, new FixedInterviewClock(DateTimeOffset.UtcNow.AddMinutes(2)));
+            await recheckRepository.RetryAiAsync(9, panel, recheck: true);
+            Assert.Contains(9L, await recheckRepository.PendingAiAsync(false));
+            var recheckModel = new RecheckModel();
+            var recheckAi = new InternalInterviewAiService(recheckModel);
+            await recheckRepository.ProcessAiAsync(9, recheckAi, CancellationToken.None, false);
+            await recheckRepository.ProcessAiAsync(9, recheckAi, CancellationToken.None, false);
+            Assert.Equal(1, recheckModel.Calls);
+            Assert.DoesNotContain(9L, await recheckRepository.PendingAiAsync(false));
+            var afterRecheck = await repository.EventsAsync(recheckAccess);
+            Assert.Single(afterRecheck, e => e.Kind == "ai-recheck" && e.EventKey == $"request:{reviewKey}:grade");
+            Assert.Single(afterRecheck, e => e.Kind == "ai-review" && e.EventKey == $"{reviewKey}:grade");
+            Assert.Equal(originalDraft.Text, Assert.Single(afterRecheck, e => e.EventKey == reviewKey).Text);
+            Assert.Single(afterRecheck, e => e.Kind == "ai-summary");
+            var repaired = InterviewScoring.Calculate(recheckAccess.Session, afterRecheck);
+            Assert.Equal(50m, repaired.Total);
+            Assert.False(Assert.Single(repaired.Items).CanRecheck);
+            Assert.DoesNotContain(await repository.EventsAsync(await repository.AccessAsync(9, null, aiLink)),
+                e => e.Kind is "ai-review" or "ai-summary" or "ai-recheck");
+            Assert.Equal("Pending", await db.ExecuteScalarAsync<string>("SELECT Result FROM recruitment_interviews WHERE Id=9"));
+
             var mediaConfig = config;
             var mediaFactory = new MockMediaFactory();
             var transport = new InternalInterviewTransport(mediaConfig, mediaFactory, TimeProvider.System);
@@ -583,6 +612,23 @@ public sealed class InternalInterviewRepositoryTests
     {
         public Task<System.Text.Json.JsonElement> GenerateAsync(string prompt, string instruction, CancellationToken ct)
             => throw new InternalInterviewException(503, "Synthetic local model unavailable.");
+    }
+    private sealed class RecheckModel : IInternalInterviewLanguageModel
+    {
+        public int Calls { get; private set; }
+        public Task<System.Text.Json.JsonElement> GenerateAsync(string prompt, string instruction, CancellationToken ct)
+        {
+            Calls++;
+            Assert.Contains("Explain an integration test.", prompt);
+            Assert.Contains("I verify component boundaries.", prompt);
+            Assert.Contains("Describe boundaries and evidence.", prompt);
+            return Task.FromResult(System.Text.Json.JsonSerializer.SerializeToElement(new {
+                rubricBand = "partial", observations = new[] {
+                    new { kind = "skillEvidence", note = "Names component boundaries without evidence.",
+                        answerRef = "A1", criterionRef = "C1" }
+                }
+            }));
+        }
     }
     private sealed class MockInterviewModel : IInternalInterviewLanguageModel
     {

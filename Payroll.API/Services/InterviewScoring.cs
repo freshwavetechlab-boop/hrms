@@ -3,7 +3,8 @@ using Payroll.API.Models;
 
 namespace Payroll.API.Services;
 
-internal sealed record InterviewMark(long QuestionEventId, string Skill, int Weight, string Result, int? Points);
+internal sealed record InterviewMark(long QuestionEventId, string Skill, int Weight, string Result, int? Points,
+    string? Reason = null, bool CanRecheck = false);
 internal sealed record InterviewMarks(int Planned, List<InterviewMark> Items, decimal? Total);
 internal sealed record PanelAgreement(int Pairs, decimal? MeanAbsoluteGap, decimal? MeanSignedGap);
 
@@ -13,7 +14,7 @@ internal static class InterviewScoring
 {
     internal static int? Level(string? band) => band switch
     {
-        "contradicted" => 0, "limited" => 1, "partial" => 2, "substantial" => 3, "complete" => 4, _ => null
+        "contradicted" or "offTopic" => 0, "limited" => 1, "partial" => 2, "substantial" => 3, "complete" => 4, _ => null
     };
 
     internal static InterviewMarks Calculate(InternalInterviewSession session, IEnumerable<InternalInterviewEvent> events)
@@ -36,7 +37,8 @@ internal static class InterviewScoring
                 return new(planned, items, null);
             var submissions = answers[turn.Id].ToList();
             var answer = submissions.Count == 1 ? submissions[0] : null;
-            InterviewMark Mark(string status, int? points = null) => new(turn.Id, q.Skill, q.QuestionWeight, status, points);
+            InterviewMark Mark(string status, int? points = null, string? reason = null, bool recheck = false)
+                => new(turn.Id, q.Skill, q.QuestionWeight, status, points, reason, recheck);
             if (answer is null || string.IsNullOrWhiteSpace(answer.Text) || answer.Id <= turn.Id)
                 items.Add(Mark(submissions.Count == 0 ? "unanswered" : "manual"));
             else if (q.QuestionType == "MCQ")
@@ -48,9 +50,23 @@ internal static class InterviewScoring
             }
             else
             {
-                var review = reviews["review:" + answer.Id].FirstOrDefault();
+                var key = "review:" + answer.Id;
+                var review = reviews[key].FirstOrDefault();
+                if (!InternalInterviewAiService.HasUsableCriteria(q.EvaluationCriteria))
+                {
+                    items.Add(Mark("manual", reason: "missingCriteria"));
+                    continue;
+                }
                 var band = GroundedBand(q, turn, answer, review);
-                items.Add(Level(band) is int points ? Mark(band!, points) : Mark(review == null ? "pending" : "manual"));
+                // A recheck may fill a missing grade, never overwrite an existing mark.
+                var retry = reviews[key + ":grade"].FirstOrDefault();
+                var linked = q.QuestionType == "Open" && review?.QuestionEventId == turn.Id && review.Id > answer.Id;
+                if (Level(band) is null && linked && retry != null && retry.Id > review!.Id)
+                    band = GroundedBand(q, turn, answer, retry);
+                items.Add(Level(band) is int points ? Mark(band!, points)
+                    : review == null ? Mark("pending")
+                    : Mark("manual", reason: band == null ? "unverified" : "missingGrade",
+                        recheck: retry == null && linked));
             }
         }
         // No prorating incomplete rounds. Follow-ups and human discussion remain in the evidence view.
@@ -69,7 +85,7 @@ internal static class InterviewScoring
             return first != null && first.QuestionEventId == turn.Id && first.AnswerEventId == answer.Id
                 && !string.IsNullOrWhiteSpace(first.EvidenceQuote) && answer.Text.Contains(first.EvidenceQuote, StringComparison.Ordinal)
                 && !string.IsNullOrWhiteSpace(first.CriterionQuote) && q.EvaluationCriteria.Contains(first.CriterionQuote, StringComparison.Ordinal)
-                ? first.RubricBand : null;
+                ? first.RubricBand ?? "" : null;
         }
         catch (JsonException) { return null; }
     }

@@ -21,14 +21,15 @@
 .cir-person p:last-child { color:#155c97; }
 .cir-icon { display:grid; place-items:center; flex:none; width:52px; height:52px; border-radius:15px; background:#e4f3ff; box-shadow:inset 0 1px 3px #fff; }
 .cir-icon :is(.module-artwork,.anticon) { width:40px; height:40px; font-size:27px; }
-.cir-ats { margin-left:auto; text-align:right; flex:none; }
+.cir-ats { margin-left:auto; text-align:right; flex:none; padding:7px 12px; border-radius:12px; border:1px solid #c7def4; background:#ffffffbd; }
+.cir-ats small { display:block; }
 .cir-ats strong { display:block; color:#005c9d; font-size:18px; }
 .cir-more { border-top:1px solid #e0edf8; padding:0 18px; }
 .cir-more summary { color:#0763a5; cursor:pointer; font-weight:600; padding:10px 0; }
 .cir-more[open] { padding-bottom:14px; }
 .cir-more dl,.cir-metrics { display:grid; gap:10px; }
 .cir-more dl { grid-template-columns:repeat(auto-fit,minmax(min(220px,100%),1fr)); padding-bottom:12px; }
-.cir-more dt,.cir-metrics span,.cir-ats small { color:var(--iv-muted); font-size:12px; }
+.cir-more dt,.cir-ats small { color:var(--iv-muted); font-size:12px; }
 .cir-more dd { font-weight:600; white-space:pre-line; }
 .cir-rounds { display:flex; gap:8px; flex-wrap:wrap; max-height:148px; overflow-y:auto; padding:2px 2px 4px; }
 .cir-rounds button {
@@ -43,9 +44,28 @@
 .cir-rounds .module-artwork { width:31px; height:31px; }
 .cir-caption { padding:10px 16px; border-bottom:1px solid #d9e8f3; background:#f6faff; }
 .cir-caption strong { color:#124b76; }
-.cir-metrics { padding:10px 14px; grid-template-columns:repeat(auto-fit,minmax(min(165px,100%),1fr)); }
-.cir-metrics div { min-width:0; padding:7px 12px; border-radius:11px; background:#edf7ff; }
-.cir-metrics b { display:block; font-size:16px; color:#064e87; font-variant-numeric:tabular-nums; }
+.cir-metrics { padding:12px 14px; grid-template-columns:repeat(auto-fit,minmax(min(185px,100%),1fr)); }
+.cir-metric {
+  --ink:#07558f; --glow:#d6edff;
+  display:grid; grid-template-columns:auto minmax(0,1fr); align-items:center; gap:8px 10px; min-width:0;
+  padding:12px 14px; border-radius:14px; background:linear-gradient(120deg,#fff 16%,color-mix(in srgb,var(--glow) 42%,white));
+  border:1px solid color-mix(in srgb,var(--glow) 86%,var(--ink)); box-shadow:inset 0 1px #fff,0 3px 7px #11376009;
+}
+.cir-metric[data-tone=violet] { --ink:#5342a5; --glow:#e6dfff; }
+.cir-metric[data-tone=green] { --ink:#046857; --glow:#d2f6ec; }
+.cir-metric[data-tone=amber] { --ink:#804507; --glow:#ffeed0; }
+.cir-metric[data-tone=slate] { --ink:#405979; --glow:#e7eff6; }
+.cir-metric-icon {
+  display:grid; place-items:center; width:42px; height:42px; font-size:22px; color:var(--ink);
+  border-radius:13px; background:linear-gradient(#f9fdff,var(--glow)); box-shadow:inset 0 1px #fff,0 2px 6px #18436c15;
+}
+.cir-metric-icon .module-artwork { width:34px; height:34px; }
+.cir-metric div span { font-size:13px; color:var(--iv-muted); font-weight:600; }
+.cir-metric b { display:block; font-size:18px; line-height:1.25; color:var(--ink); font-variant-numeric:tabular-nums; }
+.cir-metric small { grid-column:1/-1; font-size:12px; color:var(--iv-muted); }
+@media(prefers-reduced-motion:reduce) {
+  .cir-metric-icon .module-artwork * { animation:none; }
+}
 .cir-round .cir-notice { padding:11px 16px; background:#fff6e4; color:#7c4710; }
 .cir-review > .ant-spin,.cir-round > .ant-spin { display:block; padding:24px; }
 .cir-round .ire { min-width:0; }
@@ -63,8 +83,10 @@
   .cir-rounds button { flex:none; max-width:85%; padding:6px 9px; }
   .cir-rounds .module-artwork { display:none; }
   .cir-metrics { grid-template-columns:repeat(2,minmax(0,1fr)); gap:5px; padding:8px; }
-  .cir-metrics div { padding:6px 9px; }
-  .cir-metrics b { font-size:14px; }
+  .cir-metric { padding:9px; grid-template-columns:minmax(0,1fr); align-content:start; gap:4px; }
+  .cir-metric-icon { display:none; }
+  .cir-metric b { font-size:15px; }
+  .cir-metric:only-child { grid-column:1/-1; }
   .cir-caption { padding:8px; gap:5px; }
   .cir-round .ire-bar { padding:8px; }
   .cir-round .ire-bar nav { flex-wrap:nowrap; overflow-x:auto; }

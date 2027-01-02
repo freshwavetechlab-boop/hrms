@@ -1,5 +1,5 @@
 import { FaceDetector } from '@mediapipe/tasks-vision'
-import { frameReading, mergeFrameFaces, type FaceBox } from './interviewFrameCheck'
+import { frameCrops, frameReading, mergeFrameFaces, type FaceBox } from './interviewFrameCheck'
 import wasmLoaderPath from '@mediapipe/tasks-vision/vision_wasm_module_internal.js?url'
 import wasmBinaryPath from '@mediapipe/tasks-vision/vision_wasm_module_internal.wasm?url'
 import modelAssetPath from '../assets/blaze_face_short_range.tflite?url'
@@ -18,17 +18,18 @@ async function start() {
       const { width, height } = data
       const faces: FaceBox[] = []
       mergeFrameFaces(faces, detector.detect(data).detections, 0, 0)
-      const side = Math.min(width, height)
-      if (faces.length < 2 && Math.max(width, height) > side * 1.1 && typeof OffscreenCanvas !== 'undefined') {
-        if (crop?.width !== side) crop = new OffscreenCanvas(side, side)
-        const ctx = crop.getContext('2d', { alpha: false })
-        if (ctx) {
-          for (const [x, y] of [[0, 0], [width - side, height - side]]) {
+      if (faces.length < 2 && typeof OffscreenCanvas !== 'undefined') {
+        for (const { x, y, side } of frameCrops(width, height)) {
+          if (crop?.width !== side) crop = new OffscreenCanvas(side, side)
+          const ctx = crop.getContext('2d', { alpha: false })
+          if (!ctx) break
+          try {
             ctx.drawImage(data, x, y, side, side, 0, 0, side, side)
-            mergeFrameFaces(faces, detector.detect(crop).detections, x, y)
+            mergeFrameFaces(faces, detector.detect(crop).detections, x, y, side)
             if (faces.length >= 2) break
+          } finally {
+            ctx.clearRect(0, 0, side, side)
           }
-          ctx.clearRect(0, 0, side, side)
         }
       }
       self.postMessage(frameReading(width, height, faces.map(boundingBox => ({ boundingBox }))))

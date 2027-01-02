@@ -61,12 +61,36 @@
   text-align:left; padding:12px 15px; overflow-wrap:anywhere; font-variant-numeric:tabular-nums;
 }
 .ire-score-rows small { display:block; color:#4c6681; font-size:13px; font-weight:400; }
+.ire-score-rows .ire-reason { margin-top:4px; font-weight:500; color:#824807; }
+.ire-score-summary progress { width:100%; height:6px; border:0; border-radius:6px; overflow:hidden; accent-color:#0873cb; }
+.ire-score-summary progress::-webkit-progress-bar { background:#c7def7; }
+.ire-score-summary progress::-webkit-progress-value { background:#0873cb; }
+.ire-verdict { display:flex; flex-wrap:wrap; align-items:baseline; gap:5px 16px; color:#3a5570; font-size:13px; }
+.ire-verdict b { color:#005ca3; }
+.ire-recheck,.ire-digest-heading { background:linear-gradient(120deg,#f8fdff,#e9f5ff 56%,#f0efff); }
+.ire-recheck .ire-panel-actions span { flex:1 1 220px; font-size:13px; }
+.ire-digest-heading {
+  display:flex; gap:13px; align-items:center; padding:16px; border:1px solid var(--iv-edge); border-radius:17px;
+  overflow-wrap:anywhere; color:#163d69;
+}
+.ire-digest-heading svg.module-artwork { width:46px; height:46px; }
+.ire-digest-heading p,.ire-digest > p { font-size:13px; color:#385676; margin-top:3px; }
+.ire-digest { display:grid; grid-template-columns:minmax(0,1fr); gap:9px; min-width:0; }
+.ire-digest > p { margin:-5px 0 3px; }
+.ire .ire-digest button {
+  display:grid; grid-template-columns:auto minmax(0,1fr) 16px; align-items:center; gap:12px;
+  text-align:left; overflow-wrap:anywhere; padding:13px; font-weight:400; border-radius:14px;
+}
+.ire-digest button > b { align-self:start; padding:5px 8px; color:#055caa; background:#e4f3ff; border-radius:9px; }
+.ire-digest button > span:first-of-type { display:grid; gap:5px; }
+.ire-digest button strong { font-weight:650; color:#0c3459; }
+.ire-digest button small { border-left:3px solid #8abbea; padding-left:9px; color:#4a6582; font-size:13px; }
 .ire-scoring summary { cursor:pointer; font-weight:600; }
 .ire-scoring details p { margin-top:9px; }
 @container (max-width:640px) {
   .ire-score-summary { grid-template-columns:1fr; gap:6px; }
   .ire-score-summary > div { grid-template-columns:1fr auto; align-items:center; padding:10px 12px; }
-  .ire-score-summary small { grid-column:1/-1; }
+  .ire-score-summary small,.ire-score-summary progress { grid-column:1/-1; }
   .ire .ire-score-rows button { grid-template-columns:1fr 1fr 16px; padding:12px; gap:8px; }
   .ire-score-rows button > span:first-child { grid-column:1/-1; }
 }
